@@ -48,8 +48,56 @@
 // sağ taraf, en solunda s olan bir `+` zinciri; s sağ tarafın geri kalanında
 // geçmiyor (`s = s + s` değil: ilk ekleme s'nin belleğini taşıyabilir).
 // Yerel değişkene başka hiçbir fonksiyon erişemez; çağrılar engel değildir.
+//
+// 3. ATOMİK OLMAYAN SAYAÇ
+//
+// Sayaç atomiktir, çünkü iki iş parçacığı aynı stringin sayacını aynı anda
+// değiştirebilir. Atomik işlem yalnızca kendisi pahalı değildir: LLVM
+// atomik işlemleri silemez; sıradan bir artırıp azaltmayı ise (bir
+// fonksiyona string verip geri almak gibi) tümüyle kaldırır (bench:
+// string parametreli çağrı döngüsü 17 kat). Derlenmiş Marlin kodu başka bir
+// iş parçacığında yalnızca iki yolla çalışır:
+//
+//   * paralel döngü: yinelemeler havuzdaki iş parçacıklarında çalışır. Bu
+//     sırada döngüyü başlatan kod döngünün bitmesini bekler; döngüye giriş
+//     ve çıkış iş parçacıklarını eşzamanlar. Yani döngünün gövdesi ve oradan
+//     çağrılan fonksiyonlar dışında hiçbir kod başka bir iş parçacığıyla aynı
+//     anda çalışmaz.
+//   * görev (marl): görev, başlatan kodla AYNI ANDA çalışır ve argümanlarını
+//     (kopyalanan listelerin stringleri dahil), global stringleri ve sonucunu
+//     onunla paylaşır.
+//
+// Program hiç görev başlatmıyorsa, paralel döngülerden (doğrudan ya da çağrı
+// zinciriyle) ulaşılmayan fonksiyonlar ve bütün lambdalar (paralel döngüden
+// dolaylı çağrı yapılamaz) sayacı atomik olmayan işlemlerle değiştirir
+// (FunctionDecl::atomicRefcount, LambdaExpr::atomicRefcount; çağrılar
+// marlin_str_retain_local / marlin_str_release_local). Bu fonksiyonların
+// içindeki paralel döngünün gövdesi yine atomiktir (MLIRGenerator,
+// emitParallelFor). Görev başlatan programlarda her şey atomik kalır:
+// orada stringin hangi iş parçacıklarınca tutulduğunu çalışırken izlemek
+// gerekir (ör. "biased reference counting"); henüz yapılmadı.
 
 #include "Sema.h"
+
+#include <unordered_set>
+
+void Sema::markSequentialFunctions() {
+    if (!taskStarts.empty()) return;
+    std::unordered_set<std::string> concurrent;
+    std::vector<std::string> work;
+    for (const ParallelCall& call : parallelCalls) work.push_back(call.callee);
+    while (!work.empty()) {
+        std::string name = std::move(work.back());
+        work.pop_back();
+        if (!concurrent.insert(name).second) continue;
+        auto found = effects.find(name);
+        if (found == effects.end()) continue;
+        for (const std::string& callee : found->second.callees) work.push_back(callee);
+    }
+    for (auto& [name, decl] : functionDecls)
+        if (!decl->isExtern && !decl->isAsync && !concurrent.count(name)) decl->atomicRefcount = false;
+    for (LambdaExpr* lambda : lambdas) lambda->atomicRefcount = false;
+}
 
 void Sema::beginRefcountUnit() { refcountUnits.emplace_back(); }
 

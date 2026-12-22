@@ -374,6 +374,10 @@ void MLIRGenerator::emitParallelFor(ForRangeStmt* node, mlir::Value start, mlir:
         [&](mlir::Value index) {
             const bool savedInKernel = ctx.inKernel;
             ctx.inKernel = onDevice;
+            // Yinelemeler aynı anda çalışır: aynı stringin sayacını birlikte
+            // değiştirebilirler (bkz. AST/SemaRefcount.cpp).
+            const bool savedAtomic = atomicRefcount;
+            atomicRefcount = true;
             // Gövdenin yığıt tahsisleri fonksiyon girişine DEĞİL buraya, her
             // yinelemeye özel bloğa yapılır: iş parçacıkları yerel
             // değişkenleri paylaşmamalı.
@@ -396,6 +400,7 @@ void MLIRGenerator::emitParallelFor(ForRangeStmt* node, mlir::Value start, mlir:
             ctx.heapLocals = savedHeapLocals;
             ctx.allocaBlock = savedAllocaBlock;
             ctx.inKernel = savedInKernel;
+            atomicRefcount = savedAtomic;
         });
 }
 

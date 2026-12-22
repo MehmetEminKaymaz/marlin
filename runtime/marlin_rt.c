@@ -205,6 +205,9 @@ void marlin_print_f32(float value) {
 //     sayacı 1 olan YENİ bir string döndürür; o başvuru çağıranındır.
 //   * Fonksiyonlar argümanlarını ödünç alır: sayacı değiştirmez, saklamaz.
 //   * Sayaç atomiktir: paralel döngünün yinelemeleri aynı stringi tutabilir.
+//     Başka bir iş parçacığıyla aynı anda çalışamayan kod (görev başlatmayan
+//     programlarda paralel döngü dışı) atomik olmayan _local sürümleri
+//     kullanır (bkz. AST/SemaRefcount.cpp).
 //
 // 0 adresi boş string sayılır: başlangıç değeri verilmemiş değişkenler ve
 // sıfırlanmış dizi elemanları böyledir.
@@ -346,6 +349,20 @@ void marlin_str_free(int64_t s) {
 void marlin_str_release(int64_t s) {
     if (!s || str_of(s)->refs == STRING_LITERAL) return;
     if (__atomic_sub_fetch(&((MarlinString*)(intptr_t)s)->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+    marlin_str_free(s);
+}
+
+// Aynıları, atomik olmayan işlemlerle: başka bir iş parçacığıyla aynı anda
+// çalışamayan derlenmiş kod bunları çağırır (bkz. AST/SemaRefcount.cpp; derleyici
+// normalde IR karşılıklarını kullanır, LLVMBackend/RuntimeInline.cpp).
+void marlin_str_retain_local(int64_t s) {
+    if (!s || str_of(s)->refs == STRING_LITERAL) return;
+    ++((MarlinString*)(intptr_t)s)->refs;
+}
+
+void marlin_str_release_local(int64_t s) {
+    if (!s || str_of(s)->refs == STRING_LITERAL) return;
+    if (--((MarlinString*)(intptr_t)s)->refs != 0) return;
     marlin_str_free(s);
 }
 

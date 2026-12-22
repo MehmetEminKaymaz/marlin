@@ -268,6 +268,8 @@ private:
     void noteName(const std::string& name);
     void noteMayRelease();
     void noteAppendCandidate(AssignmentStmt* node);
+    std::vector<LambdaExpr*> lambdas;            // programdaki bütün lambdalar
+    void markSequentialFunctions();
 
     // -----------------------------------------------------------------------
     // Paralel döngü güvenliği (SemaParallel.cpp)

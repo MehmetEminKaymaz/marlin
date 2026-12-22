@@ -19,6 +19,9 @@
 //   marlin_str_len      s ? s->length : 0
 //   marlin_str_retain   başvuru sayacını artırır (boş string ve literal hariç)
 //   marlin_str_release  azaltır; sıfıra inerse marlin_str_free (C) çağrılır
+//   ..._local           aynıları, atomik olmayan işlemlerle (başka iş
+//                       parçacığıyla aynı anda çalışamayan kod; bkz.
+//                       AST/SemaRefcount.cpp)
 //   marlin_str_at       sınır içindeyse baytı okur; değilse C'deki asıl
 //                       fonksiyonu çağırır (o hata mesajını yazıp durur)
 //   marlin_str_compare  uzunluklar ve memcmp (LLVM memcmp'yi tanır:
@@ -82,6 +85,10 @@ public:
                 [&](llvm::Function* runtime) { return build("str_retain", runtime, &RuntimeBuilder::buildRetain); });
         replace("marlin_str_release", llvm::FunctionType::get(voidTy, {i64}, false),
                 [&](llvm::Function* runtime) { return build("str_release", runtime, &RuntimeBuilder::buildRelease); });
+        replace("marlin_str_retain_local", llvm::FunctionType::get(voidTy, {i64}, false),
+                [&](llvm::Function* runtime) { return build("str_retain_local", runtime, &RuntimeBuilder::buildRetainLocal); });
+        replace("marlin_str_release_local", llvm::FunctionType::get(voidTy, {i64}, false),
+                [&](llvm::Function* runtime) { return build("str_release_local", runtime, &RuntimeBuilder::buildReleaseLocal); });
         replace("marlin_str_at", llvm::FunctionType::get(i32, {i64, i64, i32}, false),
                 [&](llvm::Function* runtime) { return build("str_at", runtime, &RuntimeBuilder::buildStringAt); });
         replace("marlin_str_compare", llvm::FunctionType::get(i32, {i64, i64}, false),
@@ -173,46 +180,51 @@ private:
         return refs;
     }
 
-    void buildRetain(llvm::Function* function, llvm::Function*) {
-        llvm::Value* s = function->getArg(0);
-        llvm::BasicBlock* entry = block(function, "entry");
-        llvm::BasicBlock* check = block(function, "check");
-        llvm::BasicBlock* count = block(function, "count");
-        llvm::BasicBlock* done = block(function, "done");
-        b.SetInsertPoint(entry);
-        b.CreateCondBr(b.CreateICmpEQ(s, constant(i64, 0)), done, check);
-        b.SetInsertPoint(check);
-        llvm::Value* refs = field(s, 0);
-        b.CreateCondBr(b.CreateICmpEQ(loadRefs(refs), constant(i64, kStringLiteral)), done, count);
-        b.SetInsertPoint(count);
-        b.CreateAtomicRMW(llvm::AtomicRMWInst::Add, refs, constant(i64, 1), llvm::MaybeAlign(8),
-                          llvm::AtomicOrdering::Monotonic);
-        b.CreateBr(done);
-        b.SetInsertPoint(done);
-        b.CreateRetVoid();
-    }
+    void buildRetain(llvm::Function* function, llvm::Function*) { buildCount(function, true, true); }
+    void buildRelease(llvm::Function* function, llvm::Function*) { buildCount(function, false, true); }
+    void buildRetainLocal(llvm::Function* function, llvm::Function*) { buildCount(function, true, false); }
+    void buildReleaseLocal(llvm::Function* function, llvm::Function*) { buildCount(function, false, false); }
 
-    void buildRelease(llvm::Function* function, llvm::Function*) {
+    // Boş string (0) ve literal (sayaç -1) sayılmaz. `atomic`: başka iş
+    // parçacıkları da aynı anda değiştirebilir. Değilse (sıralı kod; bkz.
+    // AST/SemaRefcount.cpp) sıradan okuma ve yazma: LLVM birbirini götüren
+    // artırma / azaltmaları siler.
+    void buildCount(llvm::Function* function, bool increment, bool atomic) {
         llvm::Value* s = function->getArg(0);
         llvm::BasicBlock* entry = block(function, "entry");
         llvm::BasicBlock* check = block(function, "check");
         llvm::BasicBlock* count = block(function, "count");
-        llvm::BasicBlock* release = block(function, "free");
         llvm::BasicBlock* done = block(function, "done");
         b.SetInsertPoint(entry);
         b.CreateCondBr(b.CreateICmpEQ(s, constant(i64, 0)), done, check);
         b.SetInsertPoint(check);
         llvm::Value* refs = field(s, 0);
-        b.CreateCondBr(b.CreateICmpEQ(loadRefs(refs), constant(i64, kStringLiteral)), done, count);
+        llvm::Value* current = atomic ? loadRefs(refs) : load(i64, refs);
+        b.CreateCondBr(b.CreateICmpEQ(current, constant(i64, kStringLiteral)), done, count);
         b.SetInsertPoint(count);
-        llvm::Value* before = b.CreateAtomicRMW(llvm::AtomicRMWInst::Sub, refs, constant(i64, 1),
-                                                llvm::MaybeAlign(8), llvm::AtomicOrdering::AcquireRelease);
-        b.CreateCondBr(b.CreateICmpEQ(before, constant(i64, 1)), release, done);
-        b.SetInsertPoint(release);
-        llvm::FunctionCallee free =
-            module.getOrInsertFunction("marlin_str_free", llvm::FunctionType::get(voidTy, {i64}, false));
-        b.CreateCall(free, {s});
-        b.CreateBr(done);
+        if (increment) {
+            if (atomic)
+                b.CreateAtomicRMW(llvm::AtomicRMWInst::Add, refs, constant(i64, 1), llvm::MaybeAlign(8),
+                                  llvm::AtomicOrdering::Monotonic);
+            else
+                b.CreateAlignedStore(b.CreateAdd(current, constant(i64, 1)), refs, llvm::Align(8));
+            b.CreateBr(done);
+        } else {
+            llvm::Value* before = current;
+            if (atomic)
+                before = b.CreateAtomicRMW(llvm::AtomicRMWInst::Sub, refs, constant(i64, 1),
+                                           llvm::MaybeAlign(8), llvm::AtomicOrdering::AcquireRelease);
+            else
+                b.CreateAlignedStore(b.CreateSub(current, constant(i64, 1)), refs, llvm::Align(8));
+            // Son başvuru: bellek C'de bırakılır.
+            llvm::BasicBlock* release = block(function, "free");
+            b.CreateCondBr(b.CreateICmpEQ(before, constant(i64, 1)), release, done);
+            b.SetInsertPoint(release);
+            llvm::FunctionCallee free =
+                module.getOrInsertFunction("marlin_str_free", llvm::FunctionType::get(voidTy, {i64}, false));
+            b.CreateCall(free, {s});
+            b.CreateBr(done);
+        }
         b.SetInsertPoint(done);
         b.CreateRetVoid();
     }

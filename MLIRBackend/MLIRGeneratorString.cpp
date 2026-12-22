@@ -30,6 +30,9 @@
 //   * Deyimde hiçbir eleman bırakılamıyorsa elemandan okunan değer de
 //     ödünçtür (ArrayAccessExpr::borrowed; bkz. AST/SemaRefcount.cpp).
 //
+//   * Sayaç işlemleri, başka bir iş parçacığıyla aynı anda çalışamayan
+//     kodda atomik değildir (atomicRefcount; bkz. AST/SemaRefcount.cpp).
+//
 // EKLEME
 //
 // `a + b`nin sol tarafı deyimin geçicisiyse (`a + b + c` içindeki `a + b`)
@@ -61,12 +64,14 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include <algorithm>
 
+// Sıralı kodda sayaç atomik olmayan işlemlerle değişir (bkz.
+// AST/SemaRefcount.cpp, "3. ATOMİK OLMAYAN SAYAÇ").
 void MLIRGenerator::retainString(mlir::Value value, mlir::Location loc) {
-    runtime.call("marlin_str_retain", {value}, loc);
+    runtime.call(atomicRefcount ? "marlin_str_retain" : "marlin_str_retain_local", {value}, loc);
 }
 
 void MLIRGenerator::releaseString(mlir::Value value, mlir::Location loc) {
-    runtime.call("marlin_str_release", {value}, loc);
+    runtime.call(atomicRefcount ? "marlin_str_release" : "marlin_str_release_local", {value}, loc);
 }
 
 // Görev handle'ının sayacı runtime/marlin_task.c'de.

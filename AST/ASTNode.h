@@ -311,6 +311,10 @@ public:
     // içeren) fonksiyon: coroutine olarak üretilir (async.func). Sema
     // doldurur; bkz. Sema.h, "Görevler".
     bool isAsync = false;
+    // Gövdedeki string sayaç işlemleri atomik mi? Program görev başlatmıyorsa
+    // ve fonksiyon hiçbir paralel döngüden ulaşılmıyorsa hayır (Sema doldurur;
+    // bkz. SemaRefcount.cpp, "3. ATOMİK OLMAYAN SAYAÇ").
+    bool atomicRefcount = true;
     // @GPU fonksiyonun parametre ya da dönüş tipinde matris var: CPU'dan
     // çağrılırken veriler GPU'ya (ve sonuç geri) kopyalanmalıdır.
     bool hasMatrixSignature() const {
@@ -347,6 +351,7 @@ public:
     // Gövde ya tek bir ifadedir ( | expr ) ya da bir bloktur; biri doludur.
     std::unique_ptr<Expression> exprBody;
     std::unique_ptr<BlockStmt> blockBody;
+    bool atomicRefcount = true; // bkz. FunctionDecl::atomicRefcount
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
 

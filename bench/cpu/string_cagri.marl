@@ -1,0 +1,25 @@
+// String parametreli fonksiyon çağrısı ve string listesine yazma: her çağrıda
+// parametrenin sayacı artar / azalır, listeye yazılan değer sahiplenilir.
+func puan(string s, int64 k) -> int64 {
+    return len(s) + k;
+}
+
+func main() -> void {
+    list<string> adlar = [];
+    for j in 0 .. 16 { push(adlar, "ad" + str(j * 7)); }
+    list<string> kopya = [];
+    for j in 0 .. 16 { push(kopya, ""); }
+    float64 once = time();
+    int64 toplam = 0;
+    for i in 0 .. 5000000 {
+        int64 k = i;
+        string s = adlar[k % 16];
+        toplam = toplam + puan(s, k % 3);
+        kopya[k % 16] = s;
+    }
+    float64 sure = time() - once;
+    print("string_cagri_ms", sure * 1000.0);
+    print("sagla", toplam, len(kopya[5]));
+    free(adlar);
+    free(kopya);
+}

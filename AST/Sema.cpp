@@ -539,6 +539,7 @@ void Sema::visit(Program* node) {
     checkTasks();
     markTemporaryListArguments();
     finishLoopVersioning();
+    markSequentialFunctions();
 
     // Giriş noktası, işletim sisteminin çağırabileceği biçimde olmalı. Yalnızca
     // kök modülün (derlenen dosyanın) `main`i giriş noktasıdır.
@@ -698,6 +699,7 @@ void Sema::visit(FunctionDecl* node) {
 }
 
 void Sema::visit(LambdaExpr* node) {
+    lambdas.push_back(node);
     if (gpuFunction) error(node, "@GPU fonksiyonda lambda kullanilamaz");
     const bool outerGpu = gpuFunction;
     gpuFunction = false;

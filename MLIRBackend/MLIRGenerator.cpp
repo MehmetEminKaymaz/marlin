@@ -108,6 +108,7 @@ void MLIRGenerator::visit(FunctionDecl* node) {
 
     ctx.onDevice = targetsGpu(node);
     emittingMain = node->name == "main";
+    atomicRefcount = node->atomicRefcount;
     emitFunctionBody(funcOp, node->fnType, node->params, locOf(node),
                      [&] { node->body->accept(*this); });
     emittingMain = false;
@@ -116,6 +117,7 @@ void MLIRGenerator::visit(FunctionDecl* node) {
     if (targetsGpu(node) && node->hasMatrixSignature())
         emitHostEntry(node);
     if (targetsGpu(node)) emitCpuTwin(node);
+    atomicRefcount = true;
 }
 
 // CPU İKİZİ

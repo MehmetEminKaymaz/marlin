@@ -110,6 +110,9 @@ class MLIRGenerator : public ASTVisitor {
     int         lambdaCounter      = 0;
     bool        usesGpu            = false;
     bool        usesTasks          = false;
+    // Üretilen koddaki string sayaç işlemleri atomik mi? Sıralı fonksiyonlarda
+    // (FunctionDecl::atomicRefcount) paralel döngü gövdesi dışında değil.
+    bool        atomicRefcount     = true;
     // Üretilmekte olan fonksiyon bir coroutine (async.func) mu? main mi?
     bool        emittingAsync      = false;
     bool        emittingMain       = false;

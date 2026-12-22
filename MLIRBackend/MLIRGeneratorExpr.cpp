@@ -622,6 +622,8 @@ void MLIRGenerator::visit(LambdaExpr* node) {
     // onun içinde geçersizdir.
     std::unordered_map<std::string, Values> savedVersioned = std::move(versionedData);
     versionedData.clear();
+    const bool savedAtomic = atomicRefcount;
+    atomicRefcount = node->atomicRefcount;
     emitFunctionBody(lambdaOp, node->type, node->params, loc, [&] {
         if (node->blockBody) {
             node->blockBody->accept(*this);
@@ -637,6 +639,7 @@ void MLIRGenerator::visit(LambdaExpr* node) {
     });
     emittingMain = savedMain;
     versionedData = std::move(savedVersioned);
+    atomicRefcount = savedAtomic;
 
     lastValue = functionAddress(lambdaName, node->type, loc);
 }
