@@ -64,13 +64,11 @@ constexpr int64_t kStringLiteral = -1;
 // Map: slots @0, capacity @8, is_string @32
 constexpr int64_t kMapCapacity = 8;
 constexpr int64_t kMapIsString = 32;
-// Slot (32 bayt): hash @0, key @8, row @16, state @24
-constexpr int64_t kSlotSize = 32;
-constexpr int64_t kSlotKey = 8;
-constexpr int64_t kSlotRow = 16;
-constexpr int64_t kSlotState = 24;
-constexpr int32_t kSlotEmpty = 0;
-constexpr int32_t kSlotFull = 1;
+// Slot (16 bayt): key @0, row @8. row >= 0 dolu, -1 boş, -2 silinmiş.
+constexpr int64_t kSlotSize = 16;
+constexpr int64_t kSlotKey = 0;
+constexpr int64_t kSlotRow = 8;
+constexpr int64_t kRowEmpty = -1;
 
 class RuntimeBuilder {
 public:
@@ -297,17 +295,17 @@ private:
 
     // --- Map ---
 
-    // runtime/marlin_map.c, hash_int (splitmix64'ün son adımı)
+    // runtime/marlin_map.c, hash_int
     llvm::Value* hashInt(llvm::Value* key) {
-        llvm::Value* z = b.CreateAdd(key, constant(i64, static_cast<int64_t>(0x9E3779B97F4A7C15ULL)));
-        z = b.CreateMul(b.CreateXor(z, b.CreateLShr(z, 30)), constant(i64, static_cast<int64_t>(0xBF58476D1CE4E5B9ULL)));
-        z = b.CreateMul(b.CreateXor(z, b.CreateLShr(z, 27)), constant(i64, static_cast<int64_t>(0x94D049BB133111EBULL)));
-        return b.CreateXor(z, b.CreateLShr(z, 31));
+        llvm::Value* x = b.CreateXor(key, b.CreateLShr(key, 32));
+        x = b.CreateMul(x, constant(i64, static_cast<int64_t>(0xD6E8FEB86659FD93ULL)));
+        return b.CreateXor(x, b.CreateLShr(x, 32));
     }
 
     // Satır numarası ya da -1. Tamsayı anahtarlarda iki anahtar ancak
     // değerleri aynıysa eşittir (C'deki keys_equal); hash karşılaştırması
-    // gerekmez. Silinmiş yuvalar atlanır, boş yuva aramayı bitirir.
+    // gerekmez. Silinmiş yuvalar (satır -2) atlanır, boş yuva (satır -1)
+    // aramayı bitirir: bulunamayınca dönen -1 de odur.
     void buildMapFind(llvm::Function* function, llvm::Function* runtime) {
         llvm::Value* handle = function->getArg(0);
         llvm::Value* key = function->getArg(1);
@@ -343,15 +341,15 @@ private:
         llvm::PHINode* index = b.CreatePHI(i64, 2, "index");
         index->addIncoming(first, start);
         llvm::Value* slot = b.CreateInBoundsGEP(i8, slots, {b.CreateMul(index, constant(i64, kSlotSize))});
-        llvm::Value* state = load(i32, b.CreateConstInBoundsGEP1_64(i8, slot, kSlotState));
+        llvm::Value* row = load(i64, b.CreateConstInBoundsGEP1_64(i8, slot, kSlotRow));
         llvm::Value* slotKey = load(i64, b.CreateConstInBoundsGEP1_64(i8, slot, kSlotKey));
-        llvm::Value* match = b.CreateAnd(b.CreateICmpEQ(state, constant(i32, kSlotFull)),
+        llvm::Value* match = b.CreateAnd(b.CreateICmpSGE(row, constant(i64, 0)),
                                          b.CreateICmpEQ(slotKey, key));
         llvm::BasicBlock* notMatch = block(function, "not_match");
         b.CreateCondBr(match, found, notMatch);
 
         b.SetInsertPoint(notMatch);
-        b.CreateCondBr(b.CreateICmpEQ(state, constant(i32, kSlotEmpty)), missing, next);
+        b.CreateCondBr(b.CreateICmpEQ(row, constant(i64, kRowEmpty)), missing, next);
 
         b.SetInsertPoint(next);
         llvm::Value* following = b.CreateAnd(b.CreateAdd(index, constant(i64, 1)), mask);
@@ -359,7 +357,7 @@ private:
         b.CreateBr(probe);
 
         b.SetInsertPoint(found);
-        b.CreateRet(load(i64, b.CreateConstInBoundsGEP1_64(i8, slot, kSlotRow)));
+        b.CreateRet(row);
         b.SetInsertPoint(missing);
         b.CreateRet(constant(i64, -1));
         b.SetInsertPoint(slow);

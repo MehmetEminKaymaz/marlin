@@ -22,6 +22,16 @@
 // silinmiş (mezar taşı) yuvalar yuva sayısının %70'ini geçince tablo iki katına
 // büyür (mezar taşları bu sırada atılır).
 //
+// Yuva 16 bayttır: anahtar ve satır. Satır alanı yuvanın durumunu da taşır:
+// >= 0 dolu, -1 boş, -2 silinmiş. Anahtarın hash'i yuvada tutulmaz: tamsayı
+// anahtarlarınki ucuzdur, büyütürken yeniden hesaplanır. String anahtarların
+// hash'leri ayrı bir dizide (`hashes`, yuvalarla aynı sırada) durur: arama,
+// içerikleri karşılaştırmadan önce hash'e bakar (string bloğuna gitmeden), ve
+// büyütme stringleri yeniden okumaz. Yuvayı küçük tutmak tabloyu yarıya
+// indirir: aynı sayıda anahtar için daha az bellek, daha az önbellek kaçırması
+// ve büyürken yarı yarıya daha az sayfa açılır (ölçüm: map benchmark'ında
+// sayfa hatası ~6900 → ~4800).
+//
 // İŞ PARÇACIKLARI
 //
 // Global durum yoktur. Bir map aynı anda yalnızca okunuyorsa (find) birden çok
@@ -37,13 +47,12 @@
 void marlin_str_retain(int64_t s);
 void marlin_str_release(int64_t s);
 
-enum { SLOT_EMPTY, SLOT_FULL, SLOT_DELETED };
+// Yuvanın satır alanındaki durumlar (dolu yuvada satır >= 0).
+enum { ROW_EMPTY = -1, ROW_DELETED = -2 };
 
 typedef struct {
-    uint64_t hash;
     int64_t key;
     int64_t row;
-    int32_t state;
 } Slot;
 
 typedef struct {
@@ -52,14 +61,15 @@ typedef struct {
     int64_t count;     // dolu yuvalar
     int64_t used;      // dolu + silinmiş yuvalar
     int32_t is_string; // ilk kullanımda belirlenir; -1: henüz bilinmiyor
+    uint64_t* hashes;  // yalnızca string anahtarlarda: yuva i'deki anahtarın hash'i
 } Map;
 
 // Derleyici, tamsayı anahtarlı aramayı (marlin_map_find) LLVM IR olarak
 // kendisi de üretir ve bu alanlara bayt uzaklığıyla erişir (bkz.
 // LLVMBackend/RuntimeInline.cpp). Yapılar değişirse orası da değişmeli.
-_Static_assert(SLOT_EMPTY == 0 && SLOT_FULL == 1, "RuntimeInline.cpp ile uyumlu olmali");
-_Static_assert(sizeof(Slot) == 32, "RuntimeInline.cpp ile uyumlu olmali");
-_Static_assert(offsetof(Slot, key) == 8 && offsetof(Slot, row) == 16 && offsetof(Slot, state) == 24,
+_Static_assert(ROW_EMPTY == -1, "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(sizeof(Slot) == 16, "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(offsetof(Slot, key) == 0 && offsetof(Slot, row) == 8,
                "RuntimeInline.cpp ile uyumlu olmali");
 _Static_assert(offsetof(Map, slots) == 0 && offsetof(Map, capacity) == 8 && offsetof(Map, is_string) == 32,
                "RuntimeInline.cpp ile uyumlu olmali");
@@ -77,12 +87,18 @@ static void* checked_calloc(size_t count, size_t size) {
 
 // --- Anahtarlar ---
 
-// splitmix64'ün son adımı: ardışık tamsayılar da yuvalara iyi dağılır.
+// Kaydır-katla, çarp, kaydır-katla. Tablo hash'in düşük bitlerini kullanır.
+// Çarpımın düşük bitleri yalnızca anahtarın düşük bitlerine bağlıdır; bu
+// yüzden önce yüksek yarı düşüğe katlanır (yalnızca yüksek bitleri farklı
+// anahtarlar ayrışsın), sonra çarpımın iyi karışmış yüksek yarısı düşüğe
+// katlanır (düşük bitleri aynı anahtarlar, ör. 1024'ün katları, ayrışsın).
+// splitmix64'ün son adımının (iki çarpma) yarı maliyeti; aramaların çoğu
+// tamsayı anahtarlıdır ve hash her aramada hesaplanır.
 static uint64_t hash_int(int64_t key) {
-    uint64_t z = (uint64_t)key + 0x9E3779B97F4A7C15ULL;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
+    uint64_t x = (uint64_t)key;
+    x ^= x >> 32;
+    x *= 0xD6E8FEB86659FD93ULL;
+    return x ^ (x >> 32);
 }
 
 // FNV-1a
@@ -110,20 +126,37 @@ static int keys_equal(const Map* map, int64_t a, int64_t b) {
 }
 
 // Tablonun anahtar türü ilk kullanımda belirlenir; derleyici her map için hep
-// aynı türü verir.
+// aynı türü verir. String anahtarlı tablo hash dizisini o zaman açar (tablo
+// henüz boştur).
 static void set_kind(Map* map, int32_t is_string) {
-    if (map->is_string < 0) map->is_string = is_string != 0;
+    if (map->is_string >= 0) return;
+    map->is_string = is_string != 0;
+    if (map->is_string)
+        map->hashes = checked_calloc((size_t)map->capacity, sizeof(uint64_t));
 }
 
 // --- Tablo ---
+
+static Slot* new_slots(int64_t capacity) {
+    Slot* slots = malloc((size_t)capacity * sizeof(Slot));
+    if (!slots) marlin_rt_panic("map icin bellek ayrilamadi");
+    for (int64_t i = 0; i < capacity; ++i) slots[i] = (Slot){0, ROW_EMPTY};
+    return slots;
+}
+
+// Yuva i'deki anahtarın hash'i (string anahtarlarda saklanan).
+static uint64_t slot_hash(const Map* map, int64_t i) {
+    return map->is_string ? map->hashes[i] : hash_int(map->slots[i].key);
+}
 
 // k'nin yuvası; yoksa NULL.
 static Slot* lookup(const Map* map, int64_t key, uint64_t hash) {
     const uint64_t mask = (uint64_t)map->capacity - 1;
     for (uint64_t i = hash & mask;; i = (i + 1) & mask) {
         Slot* slot = &map->slots[i];
-        if (slot->state == SLOT_EMPTY) return NULL;
-        if (slot->state == SLOT_FULL && slot->hash == hash && keys_equal(map, slot->key, key))
+        if (slot->row == ROW_EMPTY) return NULL;
+        if (slot->row >= 0 && (!map->is_string || map->hashes[i] == hash) &&
+            keys_equal(map, slot->key, key))
             return slot;
     }
 }
@@ -131,24 +164,32 @@ static Slot* lookup(const Map* map, int64_t key, uint64_t hash) {
 // Dolu yuvaları yeni bir diziye taşır (mezar taşları atılır).
 static void rehash(Map* map, int64_t capacity) {
     Slot* old = map->slots;
+    uint64_t* oldHashes = map->hashes;
     const int64_t oldCapacity = map->capacity;
-    map->slots = checked_calloc((size_t)capacity, sizeof(Slot));
-    map->capacity = capacity;
-    map->used = map->count;
+    Slot* slots = new_slots(capacity);
+    uint64_t* hashes =
+        map->is_string ? checked_calloc((size_t)capacity, sizeof(uint64_t)) : NULL;
     const uint64_t mask = (uint64_t)capacity - 1;
     for (int64_t i = 0; i < oldCapacity; ++i) {
-        if (old[i].state != SLOT_FULL) continue;
-        uint64_t j = old[i].hash & mask;
-        while (map->slots[j].state != SLOT_EMPTY) j = (j + 1) & mask;
-        map->slots[j] = old[i];
+        if (old[i].row < 0) continue;
+        const uint64_t hash = slot_hash(map, i);
+        uint64_t j = hash & mask;
+        while (slots[j].row != ROW_EMPTY) j = (j + 1) & mask;
+        slots[j] = old[i];
+        if (hashes) hashes[j] = hash;
     }
+    map->slots = slots;
+    map->hashes = hashes;
+    map->capacity = capacity;
+    map->used = map->count;
     free(old);
+    free(oldHashes);
 }
 
 int64_t marlin_map_new(void) {
     Map* map = checked_calloc(1, sizeof(Map));
     map->capacity = 8;
-    map->slots = checked_calloc((size_t)map->capacity, sizeof(Slot));
+    map->slots = new_slots(map->capacity);
     map->is_string = -1;
     return (int64_t)(intptr_t)map;
 }
@@ -179,11 +220,14 @@ void marlin_map_insert(int64_t handle, int64_t key, int32_t is_string, int64_t r
     const uint64_t hash = hash_key(map, key);
     const uint64_t mask = (uint64_t)map->capacity - 1;
     uint64_t i = hash & mask;
-    while (map->slots[i].state == SLOT_FULL) i = (i + 1) & mask;
-    if (map->slots[i].state == SLOT_EMPTY) ++map->used;
-    map->slots[i] = (Slot){hash, key, row, SLOT_FULL};
+    while (map->slots[i].row >= 0) i = (i + 1) & mask;
+    if (map->slots[i].row == ROW_EMPTY) ++map->used;
+    map->slots[i] = (Slot){key, row};
     ++map->count;
-    if (map->is_string) marlin_str_retain(key);
+    if (map->is_string) {
+        map->hashes[i] = hash;
+        marlin_str_retain(key);
+    }
 }
 
 void marlin_map_remove(int64_t handle, int64_t key, int32_t is_string) {
@@ -193,11 +237,11 @@ void marlin_map_remove(int64_t handle, int64_t key, int32_t is_string) {
     if (!slot) return;
     const int64_t row = slot->row;
     if (map->is_string) marlin_str_release(slot->key);
-    slot->state = SLOT_DELETED;
+    slot->row = ROW_DELETED;
     --map->count;
     // Sonraki satırlar listelerde bir öne kaydı.
     for (int64_t i = 0; i < map->capacity; ++i)
-        if (map->slots[i].state == SLOT_FULL && map->slots[i].row > row) --map->slots[i].row;
+        if (map->slots[i].row > row) --map->slots[i].row;
 }
 
 void marlin_map_free(int64_t handle) {
@@ -205,8 +249,9 @@ void marlin_map_free(int64_t handle) {
     Map* map = (Map*)(intptr_t)handle;
     if (map->is_string == 1)
         for (int64_t i = 0; i < map->capacity; ++i)
-            if (map->slots[i].state == SLOT_FULL) marlin_str_release(map->slots[i].key);
+            if (map->slots[i].row >= 0) marlin_str_release(map->slots[i].key);
     free(map->slots);
+    free(map->hashes);
     free(map);
 }
 

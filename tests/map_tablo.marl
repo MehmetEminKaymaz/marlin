@@ -1,0 +1,81 @@
+// output: 100000 1 99999 4999950000
+// output: 4096 true false 0 4095
+// output: 2000 true true false 1
+// output: 5000 2500 2500 true false
+// output: 1000 k0 k999 true false 999
+// output: 500 500 k999 k998 k1
+// output: 3 -5 0 5
+// leaks: 0
+// map'in anahtar tablosu: büyüme (her büyümede anahtarlar yeniden yerleşir),
+// yalnızca yüksek ya da yalnızca düşük bitleri farklı tamsayı anahtarlar
+// (hash'in iki yarıyı da karıştırdığını sınar), silme sonrası arama ve yeniden
+// ekleme (mezar taşları), string anahtarlarda büyüme ve silme.
+
+func main() -> void {
+    // Ardışık anahtarlar, 100K: tablo defalarca büyür.
+    map<int64, int64> a = [];
+    for i in 0 .. 100000 { int64 k = i; a[k] = k; }
+    int64 t = 0;
+    for k in a { t = t + a[k]; }
+    print(len(a), a[1], a[99999], t);
+
+    // Yalnızca yüksek bitleri farklı: k * 2^32
+    map<int64, int64> y = [];
+    int64 ust = 4294967296;
+    for i in 0 .. 4096 { int64 k = i; y[k * ust] = k; }
+    int64 son4095 = 4095;
+    int64 son4096 = 4096;
+    print(len(y), has(y, son4095 * ust), has(y, son4096 * ust), y[0], y[son4095 * ust]);
+
+    // Düşük bitleri aynı: 1024'ün katları, negatifler de
+    map<int64, int64> d = [];
+    for i in 0 .. 1000 {
+        int64 k = i;
+        d[k * 1024] = 1;
+        d[0 - (k + 1) * 1024] = 2;
+    }
+    print(len(d), has(d, 999 * 1024), has(d, -1000 * 1024), has(d, -1001 * 1024), d[0]);
+
+    // Silme: yarısını sil (mezar taşları), kalanları ve silinenleri ara,
+    // sonra silinenleri yeniden ekle.
+    map<int64, int64> s = [];
+    for i in 0 .. 5000 { int64 k = i; s[k] = k; }
+    for i in 0 .. 2500 { int64 k = i * 2; bool r = remove(s, k); }
+    int64 kalan = 0;
+    for i in 0 .. 5000 { int64 k = i; if has(s, k) { kalan = kalan + 1; } }
+    int64 boyut = len(s);
+    for i in 0 .. 2500 { int64 k = i * 2; s[k] = k; }
+    print(len(s), boyut, kalan, has(s, 4998), has(s, 5000));
+
+    // String anahtarlar: büyüme, arama, silme, eklenme sırası
+    map<string, int64> m = [];
+    for i in 0 .. 1000 { int64 k = i; m["k" + str(k)] = k; }
+    string ilk = "";
+    string son = "";
+    for k in m { if ilk == "" { ilk = k; } son = k; }
+    print(len(m), ilk, son, has(m, "k500"), has(m, "k1000"), m["k999"]);
+    for i in 0 .. 500 { int64 k = i * 2; bool r = remove(m, "k" + str(k)); }
+    int64 tek = 0;
+    for i in 0 .. 1000 { int64 k = i; if has(m, "k" + str(k)) { tek = tek + 1; } }
+    string sonTek = "";
+    for k in m { sonTek = k; }
+    for i in 0 .. 500 { int64 k = i * 2; m["k" + str(k)] = k; }
+    string bas = "";
+    string sonHepsi = "";
+    for k in m { if bas == "" { bas = k; } sonHepsi = k; }
+    print(len(m) - 500, tek, sonTek, sonHepsi, bas);
+
+    // Az anahtarlı küçük tablo (büyümeden)
+    map<int64, int64> k3 = [];
+    k3[-5] = -5;
+    k3[0] = 0;
+    k3[5] = 5;
+    print(len(k3), k3[-5], k3[0], k3[5]);
+
+    free(a);
+    free(y);
+    free(d);
+    free(s);
+    free(m);
+    free(k3);
+}
