@@ -27,7 +27,7 @@
 // temizlik kodlarını çağırır; paralel döngülerin iş parçacığı havuzu orada
 // bütün iş parçacıklarının bitmesini bekler ve hata yapan iş parçacığı hiç
 // bitmeyeceği için program kilitlenebilir.
-static void fail(void) {
+_Noreturn static void fail(void) {
     fflush(stdout);
     fflush(stderr);
     mr_exit_now(1);
@@ -41,14 +41,14 @@ static void begin_panic(void) {
     fflush(stdout);
 }
 
-void marlin_panic_index(int64_t index, int64_t length, int32_t line) {
+_Noreturn void marlin_panic_index(int64_t index, int64_t length, int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): liste indeksi sinir disinda (indeks %lld, uzunluk %lld)\n",
             (int)line, (long long)index, (long long)length);
     fail();
 }
 
-void marlin_panic_pop(int32_t line) {
+_Noreturn void marlin_panic_pop(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): bos listeden pop yapilamaz\n", (int)line);
     fail();
@@ -74,7 +74,7 @@ static void report_print(int slot, const char* separator) {
 }
 
 // slot 0: indeksler, slot 1: boyut uzunlukları
-void marlin_panic_matrix_index(int32_t line) {
+_Noreturn void marlin_panic_matrix_index(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): matris indeksi sinir disinda (indeks [", (int)line);
     report_print(0, ", ");
@@ -85,7 +85,7 @@ void marlin_panic_matrix_index(int32_t line) {
 }
 
 // slot 0 ve 1: iki matrisin şekilleri
-void marlin_panic_shape(int32_t line) {
+_Noreturn void marlin_panic_shape(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): matris boyutlari uyusmuyor (", (int)line);
     report_print(0, "x");
@@ -95,7 +95,7 @@ void marlin_panic_shape(int32_t line) {
     fail();
 }
 
-void marlin_panic_matmul(int32_t line) {
+_Noreturn void marlin_panic_matmul(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): matmul icin boyutlar uygun degil (", (int)line);
     report_print(0, "x");
@@ -223,12 +223,31 @@ static const char* str_data(int64_t handle) { return handle ? str_of(handle)->da
 // Yaşayan (henüz bırakılmamış) string sayısı. MARLIN_STRING_CHECK ortam
 // değişkeni tanımlıysa program biterken sıfır olup olmadığı bildirilir
 // (testler sızıntıyı böyle yakalar; bkz. tests/run.sh).
+//
+// Sayaç yalnızca denetim açıkken tutulur: her ayırma ve bırakmada bütün iş
+// parçacıklarının paylaştığı tek bir değişkeni atomik olarak değiştirmek,
+// paralel çalışan string kodunda çekirdekleri aynı önbellek satırı için
+// yarıştırır.
 static int64_t live_strings = 0;
 
+// MARLIN_STRING_CHECK tanımlı mı? (-1: henüz bakılmadı.) İlk string
+// ayrılırken bir kez okunur; aynı anda iki iş parçacığı okursa ikisi de aynı
+// sonucu yazar.
+static int string_check = -1;
+
+static int string_check_enabled(void) {
+    int enabled = __atomic_load_n(&string_check, __ATOMIC_RELAXED);
+    if (enabled < 0) {
+        char* value = mr_getenv("MARLIN_STRING_CHECK");
+        enabled = value != NULL;
+        free(value);
+        __atomic_store_n(&string_check, enabled, __ATOMIC_RELAXED);
+    }
+    return enabled;
+}
+
 static void report_live_strings(void) {
-    char* check = mr_getenv("MARLIN_STRING_CHECK");
-    if (!check) return;
-    free(check);
+    if (!string_check_enabled()) return;
     const int64_t live = __atomic_load_n(&live_strings, __ATOMIC_RELAXED);
     if (live != 0) fprintf(stderr, "string denetimi: %lld string birakilmadi\n", (long long)live);
 }
@@ -255,7 +274,7 @@ static MarlinString* str_alloc(int64_t length) {
         fail();
     }
     s->refs = 1;
-    __atomic_add_fetch(&live_strings, 1, __ATOMIC_RELAXED);
+    if (string_check_enabled()) __atomic_add_fetch(&live_strings, 1, __ATOMIC_RELAXED);
     s->length = length;
     s->data[length] = '\0';
     return s;
@@ -283,7 +302,7 @@ void marlin_str_retain(int64_t s) {
 void marlin_str_release(int64_t s) {
     if (!s || str_of(s)->refs == STRING_LITERAL) return;
     if (__atomic_sub_fetch(&((MarlinString*)(intptr_t)s)->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
-    __atomic_sub_fetch(&live_strings, 1, __ATOMIC_RELAXED);
+    if (string_check_enabled()) __atomic_sub_fetch(&live_strings, 1, __ATOMIC_RELAXED);
     free((void*)(intptr_t)s);
 }
 
@@ -388,14 +407,14 @@ int32_t marlin_str_to_bool(int64_t s, int32_t line) {
     return 0;
 }
 
-void marlin_panic_no_column(int64_t name, int32_t line) {
+_Noreturn void marlin_panic_no_column(int64_t name, int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): sorgu sonucunda '%s' adinda bir sutun yok\n",
             (int)line, str_data(name));
     fail();
 }
 
-void marlin_panic_no_row(int32_t line) {
+_Noreturn void marlin_panic_no_row(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): sorgu sonucu bos; tek satir okunamadi "
                     "(birden cok satir icin: list<...> l = scan(...))\n", (int)line);
@@ -417,7 +436,7 @@ char* marlin_rt_str_alloc(int64_t length, int64_t* string) {
     return s->data;
 }
 
-void marlin_rt_panic(const char* format, ...) {
+_Noreturn void marlin_rt_panic(const char* format, ...) {
     begin_panic();
     fputs("calisma zamani hatasi: ", stderr);
     va_list args;

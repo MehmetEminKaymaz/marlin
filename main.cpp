@@ -112,7 +112,13 @@ static const char* const kUsage =
     "                   llvm-ir    LLVM IR (.ll)\n"
     "                   obj        nesne dosyasi (.o)\n"
     "                   exe        calistirilabilir dosya (varsayilan)\n"
-    "  -O0 .. -O3     LLVM optimizasyon seviyesi (varsayilan: -O0)\n"
+    "  -O0 .. -O3     LLVM optimizasyon seviyesi (varsayilan: -O2)\n"
+    "  --cpu=<ad>     programin calisacagi islemci. Varsayilan: platformun her\n"
+    "                 makinesinde calisan kod (x86-64: generic, Apple silicon:\n"
+    "                 apple-m1). native: bu makinenin islemcisi (AVX2, AVX-512 ...;\n"
+    "                 program baska makinede calismayabilir). Ayrica x86-64-v2,\n"
+    "                 x86-64-v3 (AVX2), x86-64-v4 (AVX-512) ya da LLVM'in tanidigi\n"
+    "                 herhangi bir islemci adi (znver4, apple-m2 ...).\n"
     "  --gpu=auto     (varsayilan) @GPU fonksiyonlar GPU icin de derlenir; program\n"
     "                 calisirken GPU varsa onu (NVIDIA: CUDA, diger: Vulkan), yoksa\n"
     "                 CPU kopyasini kullanir. NVIDIA cekirdekleri derleme\n"
@@ -155,7 +161,8 @@ int main(int argc, char** argv) {
     std::string inputPath, outputPath;
     std::vector<std::string> importDirs;
     EmitKind emit = EmitKind::Executable;
-    unsigned optLevel = 0;
+    unsigned optLevel = 2;
+    std::string cpu;            // boş: NativeCodegen::defaultCpu
     bool printAst = false;
     enum class GpuMode { Auto, On, Off } gpuMode = GpuMode::Auto;
 
@@ -168,6 +175,7 @@ int main(int argc, char** argv) {
         else if (arg == "--gpu=on") gpuMode = GpuMode::On;
         else if (arg == "--gpu=auto") gpuMode = GpuMode::Auto;
         else if (arg == "-O0" || arg == "-O1" || arg == "-O2" || arg == "-O3") optLevel = arg[2] - '0';
+        else if (arg.rfind("--cpu=", 0) == 0) cpu = arg.substr(6);
         else if (arg == "--emit=mlir") emit = EmitKind::MLIR;
         else if (arg == "--emit=gpu-mlir") emit = EmitKind::GpuMLIR;
         else if (arg == "--emit=llvm-mlir") emit = EmitKind::LLVMDialect;
@@ -324,7 +332,7 @@ int main(int argc, char** argv) {
 
     // --- Optimizasyon ve makine kodu ---
     std::string error;
-    std::unique_ptr<marlin::NativeCodegen> codegen = marlin::NativeCodegen::create(optLevel, error);
+    std::unique_ptr<marlin::NativeCodegen> codegen = marlin::NativeCodegen::create(optLevel, cpu, error);
     if (!codegen) {
         llvm::errs() << "Kod uretici hazirlanamadi: " << error << "\n";
         return 1;

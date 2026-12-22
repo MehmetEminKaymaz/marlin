@@ -163,7 +163,8 @@ marlin [kaynak.marl] [secenekler]
 | Seçenek | Ne yapar |
 |---|---|
 | `-o dosya` | Çıktı dosyasının adı |
-| `-O0` `-O1` `-O2` `-O3` | Optimizasyon seviyesi. Varsayılan `-O0` (optimizasyon yok). |
+| `-O0` `-O1` `-O2` `-O3` | Optimizasyon seviyesi. Varsayılan `-O2`. `-O0` optimizasyon yapmaz (derleyicide hata ayıklarken işe yarar). |
+| `--cpu=ad` | Programın çalışacağı işlemci. Varsayılan, platformun her makinesinde çalışan koddur (x86-64'te `generic`: yalnızca SSE2; Apple silicon'da `apple-m1`). `--cpu=native` derleyicinin çalıştığı makinenin bütün özelliklerini (AVX2, AVX-512 ...) kullanır; program özellikleri eksik bir işlemcide çalışmaz. Arada `x86-64-v2` (SSE4.2), `x86-64-v3` (AVX2, FMA) ve `x86-64-v4` (AVX-512) seçilebilir; LLVM'in tanıdığı her işlemci adı (`znver4`, `apple-m2` ...) geçerlidir. |
 | `--emit=...` | Derlemeyi hangi aşamada durduracağını seçer (aşağıya bak) |
 | `-I dizin` | `import` edilen modüllerin aranacağı ek dizin (birden çok kez verilebilir) |
 | `--print-ast` | Programın ağaç yapısını (AST) ekrana yazar |
@@ -1159,6 +1160,24 @@ Bilinmesi gerekenler:
 
 Küçük `@GPU` çağrıların sabit bir maliyeti vardır (GPU'ya ve geri kopyalama, bekleme): küçük işlerde CPU çok daha hızlıdır. GPU çalışma zamanı bu maliyeti düşük tutmak için çekirdek modüllerini bir kez yükler, GPU belleğini havuzda tutar (CUDA'nın akış sıralı ayırıcısı) ve akışları yeniden kullanır.
 
+**CPU ölçümleri (`bench/cpu/`):** `bash bench/cpu/olc.sh` her ölçüm programını ve aynı işi yapan C karşılığını (`*.c`, varsayılan `clang -O3`) derleyip çalıştırır; en iyi süreleri, oranı (Marlin / C; 1.00 = C ile aynı, küçük daha iyi) ve sağlama değerlerinin aynı olup olmadığını yazar. Derleyicide bir optimizasyon denerken önce ve sonra ölçmek için: `SONUC=once.txt bash bench/cpu/olc.sh`, değişiklikten sonra `KARSILASTIR=once.txt bash bench/cpu/olc.sh` (her program için hızlanmayı da yazar). Belirli programlar: `bash bench/cpu/olc.sh <derleyici> saxpy toplam`. Hedef işlemci iki tarafta aynı olmalıdır: `MARLIN_FLAGS="-O2 --cpu=native" CFLAGS="-O3 -march=native" bash bench/cpu/olc.sh`.
+
+| Program | Ölçtüğü |
+|---|---|
+| `fib` | Özyineleme, çağrı maliyeti |
+| `toplam` | Listede okuma döngüsü ve indirgeme (önbelleğe sığan veri) |
+| `saxpy` | Listeye yazan döngü: aliasing bilgisinin etkisi |
+| `elek` | Tamsayı listesi, iç içe döngüler, sınır denetimi |
+| `mandel` | Saf skaler `float64` hesap |
+| `matris_dongu` | Elle yazılmış matris çarpımı: iki boyutlu indeksleme |
+| `eleman` | CPU'da eleman eleman matris ifadesi |
+| `matmul` | Yerleşik `matmul` (C tarafı: OpenMP ile basit çarpım) |
+| `paralel` | `parallel for` (C tarafı: OpenMP) |
+| `sirala` | Hızlı sıralama: liste parametresi, takas |
+| `parcacik` | Struct listesinde alan okuma / yazma |
+| `string` | `str`, birleştirme, karşılaştırma: ayırma ve referans sayma |
+| `map` | `map<int64, int64>` ekleme / okuma (C tarafı: basit açık adresli tablo) |
+
 **Yerleşik fonksiyonlar:**
 
 | | |
@@ -1276,6 +1295,7 @@ runtime/            Derlenen programlara eklenen C kütüphanesi (libmarlinrt.a)
 std/                Standart kütüphane modülleri (import std.file → std/file.marl)
 tests/              Test programları ve run.sh
 bench/              GPU ölçüm programları ve olc.sh (bkz. "GPU ölçümleri")
+bench/cpu/          CPU ölçüm programları, C karşılıkları ve olc.sh (bkz. "CPU ölçümleri")
 ```
 
 **Gereksinimler** (WSL içinde kurulu olanlar): LLVM/MLIR 19.1.7 (`/home/emin/llvm-project/build-gpu`; X86 ve NVPTX hedefleriyle derlenmiş), ANTLR 4.10 (`/home/emin/antlr-4.10-complete.jar` ve `libantlr4-runtime-dev`), Java, CMake, bir C/C++ derleyicisi. `@GPU` için: NVIDIA çekirdekleri CUDA araç takımıyla (`/usr/local/cuda-12.9`) derlenir; Vulkan arka ucu için Vulkan başlıkları gerekir (`libvulkan-dev`; yoksa CMake `~/marlin-deps` altında da arar). Vulkan yolunu ekran kartı olmadan denemek için `mesa-vulkan-drivers` (lavapipe). `std.postgres` ve `std.http.client` için yalnızca başlıklar: `libpq-dev`, `libcurl4-openssl-dev` (isteğe bağlı; yoksa CMake bunları `~/marlin-deps` altında da arar, bkz. `tests/pg_test_sunucu.sh`). SQLite'ın kaynağı CMake yapılandırılırken indirilir. Bu yollar `CMakeLists.txt` içinde sabit yazılıdır; başka bir makinede derlemek için orada değiştirmek gerekir.

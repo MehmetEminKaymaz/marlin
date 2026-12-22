@@ -418,6 +418,42 @@ static void wrapMain(llvm::Module& module, bool exitThroughRuntime) {
     builder.CreateRet(code);
 }
 
+// OPTİMİZASYON İÇİN DİL BİLGİSİ
+//
+// LLVM, Marlin'in bildiği bazı şeyleri IR'dan çıkaramaz; burada fonksiyonlara
+// ve bağlanma türlerine yazılır:
+//
+//   * Çalışma zamanı hata fonksiyonları (marlin_panic_*) geri dönmez (mesajı
+//     yazıp süreci kapatır) ve nadiren çağrılır: noreturn + cold. Bu
+//     bilinmezse LLVM sınır denetiminden sonra döngünün devam edebileceğini
+//     varsayar: listenin uzunluğunu ve veri adresini her turda yeniden okur,
+//     denetimi döngü dışına taşıyamaz, döngüyü vektörleştiremez. noreturn
+//     ile denetim çoğu döngüde tümüyle kalkar ya da döngü dışına çıkar.
+//   * Marlin'de istisna (exception) yoktur; çalışma zamanı da C'dir. Hiçbir
+//     fonksiyon yığını istisnayla açmaz: nounwind.
+//   * Program bütün modülleriyle tek bir LLVM modülüdür ve dışarıdan
+//     yalnızca `main` çağrılır. Diğer tanımlar internal olur: kullanılmayanlar
+//     silinir, tek yerden çağrılanlar içselleştirilir, sabit argümanlar
+//     fonksiyonun içine yayılır (IPSCCP), kullanılmayan argümanlar düşer.
+//     (Fonksiyon değerleri adresle taşındığı için bundan etkilenmez.)
+static void annotateForOptimization(llvm::Module& module) {
+    for (llvm::Function& function : module) {
+        if (function.isIntrinsic()) continue;
+        function.setDoesNotThrow();
+        if (function.getName().starts_with("marlin_panic_")) {
+            function.setDoesNotReturn();
+            function.addFnAttr(llvm::Attribute::Cold);
+        }
+        if (!function.isDeclaration() && function.getName() != "main" && !function.hasLocalLinkage())
+            function.setLinkage(llvm::GlobalValue::InternalLinkage);
+    }
+    for (llvm::GlobalVariable& global : module.globals()) {
+        if (global.isDeclaration() || global.hasLocalLinkage() || global.hasAppendingLinkage()) continue;
+        if (global.getName().starts_with("llvm.")) continue;
+        global.setLinkage(llvm::GlobalValue::InternalLinkage);
+    }
+}
+
 std::unique_ptr<llvm::Module> translateToLLVMIR(mlir::ModuleOp module,
                                                 llvm::LLVMContext& llvmContext,
                                                 bool usesTasks) {
@@ -426,6 +462,7 @@ std::unique_ptr<llvm::Module> translateToLLVMIR(mlir::ModuleOp module,
     if (!llvmModule) return nullptr;
 
     wrapMain(*llvmModule, usesTasks);
+    annotateForOptimization(*llvmModule);
     return llvmModule;
 }
 

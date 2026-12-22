@@ -196,7 +196,7 @@ void marlin_map_free(int64_t handle) {
 
 // m[k]: anahtar yok. `kind`: anahtarın marlin tipi, mesajda nasıl yazılacağı
 // için (0 işaretli tamsayı, 1 işaretsiz tamsayı, 2 char, 3 bool, 4 string).
-void marlin_panic_map_key(int64_t key, int32_t kind, int32_t line) {
+_Noreturn void marlin_panic_map_key(int64_t key, int32_t kind, int32_t line) {
     char text[64];
     switch (kind) {
         case 1: snprintf(text, sizeof text, "%llu", (unsigned long long)key); break;
@@ -205,7 +205,6 @@ void marlin_panic_map_key(int64_t key, int32_t kind, int32_t line) {
         case 4:
             marlin_rt_panic("map'te \"%s\" anahtari yok (satir %d; once has ile bakin)",
                             marlin_rt_str_data(key), (int)line);
-            return;
         default: snprintf(text, sizeof text, "%lld", (long long)key); break;
     }
     marlin_rt_panic("map'te %s anahtari yok (satir %d; once has ile bakin)", text, (int)line);

@@ -9,6 +9,7 @@
 #include "llvm/Object/MachO.h"
 #include "llvm/Object/MachOUniversal.h"
 #include "llvm/IR/LegacyPassManager.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/CodeGen.h"
@@ -24,13 +25,48 @@
 
 namespace marlin {
 
-std::unique_ptr<NativeCodegen> NativeCodegen::create(unsigned optLevel, std::string& error) {
+std::string NativeCodegen::defaultCpu() {
+    const llvm::Triple triple(llvm::sys::getDefaultTargetTriple());
+    // Apple silicon'un ilk kuşağı M1'dir; her arm64 Mac onun komutlarını çalıştırır.
+    if (triple.isOSDarwin() && triple.isAArch64()) return "apple-m1";
+    return "generic";
+}
+
+// HEDEF İŞLEMCİ
+//
+// Derlenen program başka makinelere kopyalanabildiği için varsayılan,
+// platformun her makinesinde çalışan koddur (defaultCpu). x86-64'te bu
+// yalnızca SSE2 demektir: vektör komutları 128 bit, FMA yok. --cpu=native
+// derleyicinin çalıştığı makinenin bütün özelliklerini (AVX2, AVX-512 ...)
+// kullanır; program yalnızca o özelliklere sahip işlemcilerde çalışır.
+// Arada x86-64-v2 (SSE4.2), x86-64-v3 (AVX2, FMA; ~2015 sonrası) ve
+// x86-64-v4 (AVX-512) kuşakları seçilebilir.
+std::unique_ptr<NativeCodegen> NativeCodegen::create(unsigned optLevel, const std::string& cpuOption,
+                                                     std::string& error) {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
 
     const std::string triple = llvm::sys::getDefaultTargetTriple();
     const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, error);
     if (!target) return nullptr;
+
+    std::string cpu = cpuOption.empty() ? defaultCpu() : cpuOption;
+    std::string features;
+    if (cpu != "native") {
+        // Geçersiz ad önceden yakalanır; TargetMachine onu yalnızca uyararak yok sayardı.
+        std::unique_ptr<llvm::MCSubtargetInfo> info(target->createMCSubtargetInfo(triple, "", ""));
+        if (info && !info->isCPUStringValid(cpu)) {
+            error = "bilinmeyen islemci: '" + cpu +
+                    "' (ornekler: native, generic, x86-64-v2, x86-64-v3, x86-64-v4, apple-m1)";
+            return nullptr;
+        }
+    } else {
+        cpu = llvm::sys::getHostCPUName().str();
+        for (const auto& feature : llvm::sys::getHostCPUFeatures()) {
+            if (!features.empty()) features += ",";
+            features += (feature.getValue() ? "+" : "-") + feature.getKey().str();
+        }
+    }
 
     static const llvm::CodeGenOptLevel levels[] = {
         llvm::CodeGenOptLevel::None, llvm::CodeGenOptLevel::Less,
@@ -40,7 +76,7 @@ std::unique_ptr<NativeCodegen> NativeCodegen::create(unsigned optLevel, std::str
     // PIC: günümüz Linux dağıtımları ve macOS varsayılan olarak konumdan
     // bağımsız çalıştırılabilir (PIE) bağlar; Windows'ta (COFF) etkisizdir.
     std::unique_ptr<llvm::TargetMachine> machine(target->createTargetMachine(
-        triple, "generic", "", llvm::TargetOptions(), llvm::Reloc::PIC_,
+        triple, cpu, features, llvm::TargetOptions(), llvm::Reloc::PIC_,
         std::nullopt, levels[optLevel]));
     if (!machine) {
         error = "hedef makine olusturulamadi: " + triple;
@@ -52,6 +88,15 @@ std::unique_ptr<NativeCodegen> NativeCodegen::create(unsigned optLevel, std::str
 void NativeCodegen::configure(llvm::Module& module) {
     module.setTargetTriple(targetMachine->getTargetTriple().str());
     module.setDataLayout(targetMachine->createDataLayout());
+    // Optimizasyonlar (ör. vektörleştiricinin maliyet modeli) hedef işlemciyi
+    // fonksiyonun özniteliklerinden okur; Clang da her fonksiyona yazar.
+    const std::string cpu = targetMachine->getTargetCPU().str();
+    const std::string features = targetMachine->getTargetFeatureString().str();
+    for (llvm::Function& function : module) {
+        if (function.isDeclaration()) continue;
+        function.addFnAttr("target-cpu", cpu);
+        if (!features.empty()) function.addFnAttr("target-features", features);
+    }
 }
 
 // -O0'da da LLVM'in "O0 hattı" çalıştırılır: optimizasyon yapmaz, ama paralel

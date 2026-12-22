@@ -23,10 +23,20 @@ class NativeCodegen {
         : targetMachine(std::move(tm)), optLevel(level) {}
 
 public:
-    /// optLevel: 0..3 (-O0 .. -O3). Başarısızsa nullptr döner, `error` dolar.
-    static std::unique_ptr<NativeCodegen> create(unsigned optLevel, std::string& error);
+    /// optLevel: 0..3 (-O0 .. -O3).
+    /// cpu: programın çalışacağı işlemci (--cpu). Boşsa taşınabilir varsayılan
+    /// (defaultCpu); "native" derleyicinin çalıştığı makinenin işlemcisi ve
+    /// özellikleri; ya da LLVM'in tanıdığı bir ad (x86-64-v3, znver4, apple-m2
+    /// ...). Başarısızsa nullptr döner, `error` dolar.
+    static std::unique_ptr<NativeCodegen> create(unsigned optLevel, const std::string& cpu,
+                                                 std::string& error);
 
-    /// Modüle hedef üçlüsünü ve veri yerleşimini yazar. Diğer adımlardan önce çağrılmalı.
+    /// --cpu verilmediğinde kullanılan işlemci: o platformun her makinesinde
+    /// çalışan en yeni kuşak (x86-64: generic, Apple silicon: apple-m1).
+    static std::string defaultCpu();
+
+    /// Modüle hedef üçlüsünü ve veri yerleşimini, fonksiyonlara hedef
+    /// işlemciyi yazar. Diğer adımlardan önce çağrılmalı.
     void configure(llvm::Module& module);
 
     /// LLVM'in standart hattını çalıştırır. -O0'da optimizasyon yapılmaz,
