@@ -152,6 +152,7 @@ void Sema::noteMapWrite(const ASTNode* at) {
 
 void Sema::noteMutatingBuiltin(const ASTNode* at, const std::string& name) {
     noteUnsafe("'" + name + "' ile bir listeyi degistiriyor");
+    noteResize("'" + name + "' kullaniyor");
     if (inParallel())
         error(at, "paralel dongude '" + name + "' kullanilamaz");
 }
@@ -164,10 +165,12 @@ void Sema::noteCall(FunctionCallExpr* call) {
     // etkileri bu fonksiyona geçmez (bkz. SemaTask.cpp).
     if (call == startingTask) {
         taskStarts.push_back({direct ? ident->name : "", call->target->type, call, currentFunction});
+        blockVersioning();
         return;
     }
 
     if (!direct) {
+        noteResize("degisken uzerinden (dolayli) fonksiyon cagiriyor");
         if (currentEffects) currentEffects->indirectCalls.push_back({call->target->type, call});
         // Hangi fonksiyonun çağrılacağı derlerken bilinmiyor.
         noteUnsafe("degisken uzerinden (dolayli) fonksiyon cagiriyor");
@@ -177,6 +180,7 @@ void Sema::noteCall(FunctionCallExpr* call) {
         return;
     }
     if (currentEffects) currentEffects->callees.push_back(ident->name);
+    for (VersionLoop& loop : versionLoops) loop.callees.push_back(ident->name);
     if (inParallel()) parallelCalls.push_back({ident->name, call});
 }
 

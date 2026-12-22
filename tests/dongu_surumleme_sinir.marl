@@ -1,0 +1,14 @@
+// expect: 1
+// output: 1.0
+// output: 2.0
+// stderr: liste indeksi sinir disinda (indeks 2, uzunluk 2)
+// Sürümlenen döngüde sınır dışı erişim: denetimli sürüm çalışır, hata tam
+// o turda (önceki turların çıktısından sonra) aynı mesajla verilir.
+func main() -> void {
+    list<float64> a = [1.0, 2.0, 3.0];
+    list<float64> b = [1.0, 2.0];
+    for i in 0 .. len(a) {
+        print(b[i] * a[0]);
+        a[i] = b[i];
+    }
+}

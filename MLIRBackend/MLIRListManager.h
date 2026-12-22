@@ -76,8 +76,15 @@ public:
     /// kendi belleği varsa onu bırakmak çağıranın işidir.
     void removeAt(mlir::Value list, mlir::Value index, mlir::Location loc);
 
-private:
+    /// Hücredeki veri (memref<? x T>; boyutu listenin uzunluğu). Uzunluğu
+    /// değişmeyen bir döngüden önce bir kez okunup loadAt / storeAt ile
+    /// kullanılabilir (bkz. döngü sürümleme, AST/SemaVersion.cpp).
     mlir::Value loadData(mlir::Value list, mlir::Location loc);
+    /// data[index], denetimsiz: çağıran indeksin sınır içinde olduğunu bilir.
+    mlir::Value loadAt(mlir::Value data, mlir::Value index, mlir::Location loc);
+    void storeAt(mlir::Value data, mlir::Value index, mlir::Value value, mlir::Location loc);
+
+private:
     /// `data` ile aynı belleğe bakan, `newLength` elemanlı görünüm.
     mlir::Value resized(mlir::Value data, mlir::Value newLength, mlir::Location loc);
     void checkIndex(mlir::Value index, mlir::Value length, int line, mlir::Location loc);

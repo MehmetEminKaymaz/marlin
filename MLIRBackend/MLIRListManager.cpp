@@ -17,6 +17,14 @@ Value MLIRListManager::loadData(Value list, Location loc) {
     return ctx.builder.create<memref::LoadOp>(loc, list);
 }
 
+Value MLIRListManager::loadAt(Value data, Value index, Location loc) {
+    return ctx.builder.create<memref::LoadOp>(loc, data, ValueRange(index));
+}
+
+void MLIRListManager::storeAt(Value data, Value index, Value value, Location loc) {
+    ctx.builder.create<memref::StoreOp>(loc, value, data, ValueRange(index));
+}
+
 Value MLIRListManager::resized(Value data, Value newLength, Location loc) {
     OpBuilder& b = ctx.builder;
     OpFoldResult sizes[] = {newLength};

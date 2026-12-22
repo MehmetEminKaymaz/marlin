@@ -300,6 +300,7 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `json_tipli.marl` | `from_json` / `to_json`: iç içe struct, liste, map, gidiş-dönüş, yolu ile tip hatası, aralık denetimi |
 | `hatalar_json.marl` | `from_json` / `to_json`'un hatalı kullanımı |
 | `paralel_ic_ice.marl` | İç içe ve çağrı üzerinden iç içe paralel döngüler (az çekirdekte kilitlenmemeli) |
+| `dongu_surumleme.marl`, `dongu_surumleme_sinir.marl`, `dongu_surumleme_negatif.marl` | Döngü sürümleme: hızlı sürümün sonuçları (takma ad, `step`, `continue`, struct listesi, boş aralık, işaretsiz döngü değişkeni), listeyi kısaltan fonksiyon çağıran döngünün sürümlenmemesi; sınır dışı ve negatif indekste hatanın aynı turda verilmesi |
 | `modul_import.marl` | `import`, `as`, `from`: başka dosyalardaki fonksiyon ve globaller, alt dizin, birbirini import eden modüller |
 | `modul_gpu.marl` | Başka modüldeki `@GPU` fonksiyonların CPU'dan, GPU'dan ve çekirdek içinden çağrılması |
 | `hatalar_modul*.marl` | Bulunamayan modül, modülde olmayan isim, isim çakışması, private tanımın import edilmesi, modüldeki sözdizimi hatası, paralel döngüden güvensiz modül fonksiyonu |
@@ -482,11 +483,25 @@ cmake-build-debug/marlin deneme.marl --emit=llvm-ir -O0 -o o0.ll
 cmake-build-debug/marlin deneme.marl --emit=llvm-ir -O2 -o o2.ll
 ```
 
+**Derleyicinin CPU'da hız için yaptıkları.** LLVM'in kendi optimizasyonlarına ek olarak derleyici, dilin bildiği ama LLVM'in IR'dan çıkaramayacağı şeyleri ona söyler:
+
+| Ne | Nerede | Etkisi |
+|---|---|---|
+| Hata fonksiyonları (`marlin_panic_*`) `noreturn` + `cold` | `LLVMLowering.cpp`, `annotateForOptimization` | Sınır denetimi döngü dışına çıkabilir ya da tümüyle kalkar |
+| Bütün fonksiyonlar `nounwind`, `main` dışındakiler `internal` | aynı yer | Program tek modül: kullanılmayan silinir, fonksiyonlar içselleştirilir, sabitler yayılır |
+| Bellek erişimlerinin sınıfı (TBAA): memref tanımlayıcısı / eleman verisi | `LLVMLowering.cpp`, `tagMemoryAccesses` | Elemana yazmak listenin hücresini (veri adresi, uzunluk) değiştirmez; hücre döngüde yeniden okunmaz |
+| Döngü sürümleme | `AST/SemaVersion.cpp`, `MLIRGeneratorStmt.cpp` (`emitVersionedLoop`) | Uzunluğu değişmeyen listelere `l[i]` ile erişen en içteki döngüler, bütün indeksler sınır içindeyse denetimsiz (vektörleşebilen) sürümle çalışır; değilse denetimli sürümle, hata aynı turda aynı mesajla |
+| `--cpu` | `NativeCodegen.cpp` | Varsayılan taşınabilir; `native` / `x86-64-v3` daha geniş vektör komutları |
+
+Bir döngünün sürümlenip sürümlenmediği `--emit=mlir` çıktısında görünür: sürümlenen döngü `scf.if` ile iki kez üretilir, ilk kopyasında `marlin_panic_index` çağrısı yoktur. Sürümlemeyi engelleyen şeyler (gövdede `push` / `pop` / `free` / `remove`, iç içe döngü, `break` / `return`, dolaylı çağrı, listeyi değiştiren bir fonksiyonun çağrılması ...) `SemaVersion.cpp`'nin başında yazılıdır.
+
 **Çalışma süresini ölçmek.**
 
 ```bash
 time ./deneme
 ```
+
+C karşılıklarıyla karşılaştırmalı ölçüm için bkz. "CPU ölçümleri" (`bench/cpu/`).
 
 **Bellek hatalarını aramak.** Program beklenmedik şekilde çöküyorsa (ör. dizi sınırı dışına yazma):
 

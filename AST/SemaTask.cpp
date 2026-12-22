@@ -121,6 +121,7 @@ void Sema::checkAwait(FunctionCallExpr* node) {
         error(node, "paralel dongude await kullanilamaz (yinelemeler birbirini beklememeli)");
     if (currentEffects && currentEffects->awaitReason.empty())
         currentEffects->awaitReason = "await kullaniyor";
+    blockVersioning();
     // Bekleyen fonksiyon paralel döngüden de çağrılamaz.
     noteUnsafe("await kullaniyor");
     node->type = arg->type.elementType();

@@ -156,6 +156,10 @@ public:
     std::unique_ptr<Expression> target;
     // Dizi ve listede tek indeks (a[i]), matriste iki indeks (m[i, j]).
     std::vector<std::unique_ptr<Expression>> indices;
+    // Sema: l[i] biçiminde, sürümlenen bir döngünün (ForRangeStmt::versionedLists)
+    // listesine döngü değişkeniyle erişim. Döngünün hızlı sürümünde sınır
+    // denetimsiz, döngüden önce okunmuş veriden yapılır.
+    bool versioned = false;
     explicit ArrayAccessExpr(std::unique_ptr<Expression> t) : target(std::move(t)) {}
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
@@ -382,6 +386,11 @@ public:
     std::unique_ptr<Expression> end;
     std::unique_ptr<Expression> step;
     SemType iterType; // Sema doldurur
+    // Sema: döngü iki sürüm olarak üretilir (bkz. SemaVersion.cpp). Her liste
+    // değişkeni için gövdedeki erişimlerinden birinin hedefi; kod üretimi
+    // listenin hücrelerini döngüden önce bunun üzerinden okur. Boşsa döngü
+    // tek sürümdür.
+    std::vector<class Identifier*> versionedLists;
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
 

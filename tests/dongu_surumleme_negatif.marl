@@ -1,0 +1,9 @@
+// expect: 1
+// stderr: liste indeksi sinir disinda (indeks -1, uzunluk 3)
+// Negatif başlangıç: hızlı sürüm seçilmez, ilk turda hata.
+func main() -> void {
+    list<int> a = [1, 2, 3];
+    int s = 0;
+    for i in -1 .. 2 { s = s + a[i]; }
+    print(s);
+}

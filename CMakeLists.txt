@@ -181,6 +181,7 @@ set(PROJECT_SOURCES
         AST/SemaStruct.cpp
         AST/SemaTask.cpp
         AST/SemaBorrow.cpp
+        AST/SemaVersion.cpp
         AST/Sema.h
 )
 

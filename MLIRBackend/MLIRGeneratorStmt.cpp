@@ -282,8 +282,16 @@ void MLIRGenerator::visit(ForRangeStmt* node) {
         emitParallelFor(node, start, end, step);
         return;
     }
+    if (!node->versionedLists.empty() && !ctx.onDevice) {
+        emitVersionedLoop(node, start, end, step);
+        return;
+    }
+    emitCountedLoop(node, start, end, step);
+}
 
-    cfManager.buildCountedLoop(loc, start, end, step, node->iterType.isSigned,
+void MLIRGenerator::emitCountedLoop(ForRangeStmt* node, mlir::Value start, mlir::Value end,
+                                    mlir::Value step) {
+    cfManager.buildCountedLoop(locOf(node), start, end, step, node->iterType.isSigned,
         /*structured=*/!node->needsCFG, node->hasContinue,
         [&](mlir::Value iv) {
             scopeManager.pushScope();
@@ -291,6 +299,55 @@ void MLIRGenerator::visit(ForRangeStmt* node) {
             emitLoopBody(node->body.get());
             scopeManager.popScope();
         });
+}
+
+// Döngü sürümleme (kurallar ve gerekçe: AST/SemaVersion.cpp)
+//
+//   veri_l = l'nin verisi                     (her liste için bir kez)
+//   if bitiş <= başlangıç || (başlangıç >= 0 && bitiş <= len(l) ...)
+//       döngü: l[i] → veri_l[i], denetimsiz
+//   else
+//       döngü: bugünkü gibi
+//
+// Karşılaştırmalar index tipinde, döngü değişkeninin işaretiyle yapılır;
+// gövdedeki indeks de aynı dönüşümle (toIndex) elde edilir.
+void MLIRGenerator::emitVersionedLoop(ForRangeStmt* node, mlir::Value start, mlir::Value end,
+                                      mlir::Value step) {
+    auto loc = locOf(node);
+    const SemType& iterType = node->iterType;
+    const bool isSigned = iterType.isSigned;
+    mlir::OpBuilder& b = ctx.builder;
+    using Pred = mlir::arith::CmpIPredicate;
+
+    mlir::Value first = toIndex(start, iterType, loc);
+    mlir::Value last = toIndex(end, iterType, loc);
+    mlir::Value fast = b.create<mlir::arith::CmpIOp>(loc, isSigned ? Pred::sle : Pred::ule, last, first);
+    mlir::Value inRange = isSigned
+        ? b.create<mlir::arith::CmpIOp>(loc, Pred::sge, first,
+                                        b.create<mlir::arith::ConstantIndexOp>(loc, 0)).getResult()
+        : b.create<mlir::arith::ConstantIntOp>(loc, 1, 1).getResult();
+
+    std::unordered_map<std::string, Values> hoisted;
+    for (Identifier* list : node->versionedLists) {
+        Values data;
+        for (mlir::Value cell : emitLeaves(list)) data.push_back(listManager.loadData(cell, loc));
+        // Struct listesinin sütunları hep aynı uzunluktadır.
+        mlir::Value length = b.create<mlir::memref::DimOp>(loc, data.front(), 0);
+        inRange = b.create<mlir::arith::AndIOp>(
+            loc, inRange, b.create<mlir::arith::CmpIOp>(loc, isSigned ? Pred::sle : Pred::ule, last, length));
+        hoisted.emplace(list->name, std::move(data));
+    }
+    fast = b.create<mlir::arith::OrIOp>(loc, fast, inRange);
+    flushTemporaries(loc);
+
+    cfManager.buildIf(loc, fast, /*structured=*/true,
+        [&] {
+            std::unordered_map<std::string, Values> saved = versionedData;
+            for (auto& [name, data] : hoisted) versionedData[name] = data;
+            emitCountedLoop(node, start, end, step);
+            versionedData = std::move(saved);
+        },
+        [&] { emitCountedLoop(node, start, end, step); });
 }
 
 // parallel for i in start .. end step s

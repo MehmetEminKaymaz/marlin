@@ -308,6 +308,13 @@ private:
 
     // --- Struct'lar ve struct listeleri (MLIRGeneratorStruct.cpp) ---
     using Values = llvm::SmallVector<mlir::Value, 8>;
+
+    // Sürümlenen döngünün hızlı gövdesi üretilirken: liste değişkeni → döngüden
+    // önce okunmuş sütun verileri (bkz. emitVersionedLoop).
+    std::unordered_map<std::string, Values> versionedData;
+    /// Erişim sürümlenmişse ve hızlı gövdedeysek listenin bütün sütunlarının
+    /// verisi; değilse nullptr.
+    const Values* versionedColumns(ArrayAccessExpr* access);
     /// Bileşik (struct ya da struct listesi) ifadeyi üretir; yapraklarının
     /// değerlerini tanım sırasıyla döndürür (her biri, o tipte bir ifadeyi
     /// emitExpr'in üreteceği biçimde). Bileşik olmayan ifadede tek değer döner.
@@ -342,8 +349,11 @@ private:
     /// Yazılacak matris ve handle değerlerini sahiplenir (eskiler bırakılmadan önce).
     void adoptOwnedValues(Values& values, llvm::ArrayRef<SemType> types, int line, mlir::Location loc);
     /// Sütunların `index`teki elemanlarının yerine `values` yazılır.
+    /// `cellsAreData`: `cells` hücreler değil döngüden önce okunmuş veriler;
+    /// erişim denetimsizdir.
     void writeElement(const Values& cells, llvm::ArrayRef<SemType> types, mlir::Value index,
-                      const Values& values, int line, mlir::Location loc, bool checked);
+                      const Values& values, int line, mlir::Location loc, bool checked,
+                      bool cellsAreData = false);
     /// for p in liste — elemanı struct olan liste üzerinde; for k in m.
     void emitStructListLoop(ForCollectionStmt* node);
 
@@ -437,6 +447,10 @@ private:
     /// yinelemenin sonunda bırakılırlar.
     void emitLoopBody(BlockStmt* body, llvm::ArrayRef<Owned> iterators = {});
     void emitParallelFor(ForRangeStmt* node, mlir::Value start, mlir::Value end, mlir::Value step);
+    /// Aralık döngüsünün gövdesi (scf.for ya da cf blokları).
+    void emitCountedLoop(ForRangeStmt* node, mlir::Value start, mlir::Value end, mlir::Value step);
+    /// Döngü iki sürüm: denetimsiz hızlı ve denetimli (bkz. AST/SemaVersion.cpp).
+    void emitVersionedLoop(ForRangeStmt* node, mlir::Value start, mlir::Value end, mlir::Value step);
 };
 
 #endif // MLIRGENERATOR_H

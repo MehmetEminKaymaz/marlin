@@ -214,6 +214,84 @@ GpuToolchain findGpuToolchain() {
     return result;
 }
 
+// BELLEK ERİŞİMLERİNİN SINIFI (TBAA)
+//
+// LLVM, iki bellek erişiminin aynı yeri gösterip gösteremeyeceğini bilmezse
+// en kötüsünü varsayar. Listede bunun bedeli büyüktür: liste bir "hücre"dir,
+// hücrede verinin adresi ve uzunluk (memref tanımlayıcısı) durur (bkz.
+// MLIRListManager.h). Döngüde bir elemana yazmak LLVM'e göre hücreyi de
+// değiştirmiş olabilir; adres ve uzunluk her turda yeniden okunur, sınır
+// denetimi döngüden çıkarılamaz, döngü vektörleşmez:
+//
+//   for i in 0 .. len(y) { y[i] = a * x[i] + y[i]; }
+//
+// Marlin'de bir bellek bölgesi ya hep tanımlayıcı (hücreler, matris ve liste
+// değişkenleri, listesi/matrisi tutan sütunlar) ya hep eleman verisi olarak
+// erişilir; memref'in eleman tipi değişmez. Erişimler iki sınıfa ayrılır ve
+// LLVM'e bu iki sınıfın birbirini hiçbir zaman göstermediği TBAA ile söylenir:
+//
+//   tanımlayıcı  memref tanımlayıcısı biçimindeki yapı ({ptr, ptr, i64, ...})
+//                okuyan / yazan erişimler
+//   veri         memref'in veri adresinden (tanımlayıcının 1. alanı) türeyen
+//                adrese skaler ya da vektör erişimler (memref.load / store,
+//                vector.load / store)
+//
+// İkisine de uymayan erişimler (ör. GPU argüman paketleri) işaretlenmez; LLVM
+// onları her şeyle çakışabilir sayar. (LLVM bir yapı okumasını alanlarına
+// bölerken işareti alanlara da taşır.)
+static bool isMemRefDescriptor(mlir::Type type) {
+    auto structType = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(type);
+    if (!structType || structType.isOpaque()) return false;
+    llvm::ArrayRef<mlir::Type> body = structType.getBody();
+    return body.size() >= 3 && mlir::isa<mlir::LLVM::LLVMPointerType>(body[0]) &&
+           mlir::isa<mlir::LLVM::LLVMPointerType>(body[1]) && body[2].isInteger(64);
+}
+
+// Adres, skaler elemanlı bir memref'in veri adresinden (GEP'lerle) mi türüyor?
+// (Elemanı yapı olan bir belleğin alanına erişim veri sayılmaz.)
+static bool addressesMemRefData(mlir::Value address) {
+    while (auto gep = address.getDefiningOp<mlir::LLVM::GEPOp>()) {
+        if (mlir::isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(gep.getElemType()))
+            return false;
+        address = gep.getBase();
+    }
+    auto extract = address.getDefiningOp<mlir::LLVM::ExtractValueOp>();
+    return extract && extract.getPosition().size() == 1 && extract.getPosition()[0] == 1 &&
+           isMemRefDescriptor(extract.getContainer().getType());
+}
+
+static void tagMemoryAccesses(mlir::ModuleOp module) {
+    mlir::MLIRContext* context = module.getContext();
+    auto root = mlir::LLVM::TBAARootAttr::get(context, mlir::StringAttr::get(context, "Marlin TBAA"));
+    auto typeNode = [&](llvm::StringRef name) {
+        return mlir::LLVM::TBAATypeDescriptorAttr::get(
+            context, name, {mlir::LLVM::TBAAMemberAttr::get(root, 0)});
+    };
+    auto tagOf = [&](mlir::LLVM::TBAATypeDescriptorAttr type) {
+        return mlir::ArrayAttr::get(context, {mlir::LLVM::TBAATagAttr::get(type, type, 0)});
+    };
+    const mlir::ArrayAttr descriptorTag = tagOf(typeNode("marlin memref tanimlayicisi"));
+    const mlir::ArrayAttr dataTag = tagOf(typeNode("marlin eleman verisi"));
+
+    auto classify = [&](mlir::Type accessType, mlir::Value address) -> mlir::ArrayAttr {
+        if (isMemRefDescriptor(accessType)) return descriptorTag;
+        if (mlir::isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(accessType)) return {};
+        if (addressesMemRefData(address)) return dataTag;
+        return {};
+    };
+    // Yalnızca CPU fonksiyonları (gpu.module içindekiler ayrı derlenir).
+    for (auto function : module.getOps<mlir::LLVM::LLVMFuncOp>()) {
+        function.walk([&](mlir::Operation* op) {
+            if (auto load = mlir::dyn_cast<mlir::LLVM::LoadOp>(op)) {
+                if (mlir::ArrayAttr tag = classify(load.getType(), load.getAddr())) load.setTBAATags(tag);
+            } else if (auto store = mlir::dyn_cast<mlir::LLVM::StoreOp>(op)) {
+                if (mlir::ArrayAttr tag = classify(store.getValue().getType(), store.getAddr()))
+                    store.setTBAATags(tag);
+            }
+        });
+    }
+}
+
 bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool stopAfterGpuSplit) {
     const bool usesGpu = gpu != nullptr;
     mlir::PassManager pm(module->getName());
@@ -379,7 +457,12 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     //    (builtin.unrealized_conversion_cast) temizler.
     mlir::PassManager reconcile(module->getName());
     reconcile.addPass(mlir::createReconcileUnrealizedCastsPass());
-    return mlir::succeeded(reconcile.run(module));
+    if (mlir::failed(reconcile.run(module))) return false;
+
+    // 7) Bellek erişimlerinin sınıfı (tanımlayıcı / eleman verisi), LLVM'in
+    //    takma ad analizi için.
+    tagMemoryAccesses(module);
+    return true;
 }
 
 // Giriş noktası. Kullanıcının `main`i iki durumda sarmalanır; fonksiyon

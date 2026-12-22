@@ -611,6 +611,10 @@ void MLIRGenerator::visit(LambdaExpr* node) {
 
     const bool savedMain = emittingMain;
     emittingMain = false; // lambda main'in içinde yazılmış olsa da main değildir
+    // Lambda ayrı bir fonksiyondur: dıştaki döngünün önceden okunmuş verileri
+    // onun içinde geçersizdir.
+    std::unordered_map<std::string, Values> savedVersioned = std::move(versionedData);
+    versionedData.clear();
     emitFunctionBody(lambdaOp, node->type, node->params, loc, [&] {
         if (node->blockBody) {
             node->blockBody->accept(*this);
@@ -625,6 +629,7 @@ void MLIRGenerator::visit(LambdaExpr* node) {
         ctx.builder.create<mlir::func::ReturnOp>(loc, mlir::ValueRange());
     });
     emittingMain = savedMain;
+    versionedData = std::move(savedVersioned);
 
     lastValue = functionAddress(lambdaName, node->type, loc);
 }

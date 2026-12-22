@@ -538,6 +538,7 @@ void Sema::visit(Program* node) {
     checkParallelCalls();
     checkTasks();
     markTemporaryListArguments();
+    finishLoopVersioning();
 
     // Giriş noktası, işletim sisteminin çağırabileceği biçimde olmalı. Yalnızca
     // kök modülün (derlenen dosyanın) `main`i giriş noktasıdır.
@@ -711,6 +712,8 @@ void Sema::visit(LambdaExpr* node) {
     // ancak çağrılınca çalışır, o çağrı ise dolaylıdır ve ayrıca denetlenir.
     std::vector<ParallelLoop> outerParallel = std::move(parallelLoops);
     parallelLoops.clear();
+    std::vector<VersionLoop> outerVersion = std::move(versionLoops);
+    versionLoops.clear();
     FunctionEffects* outerEffects = currentEffects;
     currentEffects = &effects[lambdaKey(node)];
     const std::string outerFunction = currentFunction;
@@ -734,6 +737,7 @@ void Sema::visit(LambdaExpr* node) {
     --funcDepth;
     flow = std::move(outerFlow);
     parallelLoops = std::move(outerParallel);
+    versionLoops = std::move(outerVersion);
     currentEffects = outerEffects;
     currentFunction = outerFunction;
     gpuFunction = outerGpu;
@@ -1026,6 +1030,7 @@ void Sema::visit(ArrayAccessExpr* node) {
     node->type = target.elementType();
     noteElementAccess(node, isWrite);
     checkGpuElementAccess(node);
+    if (target.isList()) noteVersionAccess(node);
 }
 
 // Yerleşik fonksiyon çağrısı: argüman sayısını ve tiplerini denetler,
@@ -1583,6 +1588,10 @@ void Sema::visit(AssignmentStmt* node) {
     SemType target = check(node->target);
     accessIsWrite = skipWholeRead = false;
     SemType value = checkExpecting(node->value, target);
+    // Liste (ya da liste alanı olabilen struct) değişkenini başka bir listeye
+    // bağlamak: döngüden önce okunan hücre artık o değişkenin değil. (Elemana
+    // ya da elemanın alanına yazmak hiçbir değişkeni yeniden bağlamaz.)
+    if ((target.isList() || target.isStruct()) && !targetAccess && !targetMember) blockVersioning();
 
     // l[i].x = ... — alanına atanan struct bir liste ya da map elemanı olmalı.
     // (Değişkenin alanı `p.x = ...` noktalı isim olarak gelir; f().x ise
@@ -1675,6 +1684,7 @@ void Sema::visitLoopBody(LoopStmt* loop) {
 }
 
 void Sema::visit(WhileStmt* node) {
+    blockVersioning(); // yalnızca en içteki döngüler sürümlenir
     checkCondition(node->condition, "while");
     visitLoopBody(node);
 }
@@ -1703,8 +1713,10 @@ void Sema::visit(ForRangeStmt* node) {
             error(node->step.get(), "step pozitif olmali (azalan araliklar henuz desteklenmiyor)");
     }
 
+    blockVersioning(); // yalnızca en içteki döngüler sürümlenir
     scopes.emplace_back();
     declare(node->iteratorName, {node->iterType, Symbol::Iterator, funcDepth}, node);
+    beginVersionLoop(node);
 
     if (node->isParallel) checkGpuParallelFor(node);
     // CPU'daki paralel döngü, yinelemeleri iş parçacıklarına dağıtır ve hepsinin
@@ -1723,10 +1735,12 @@ void Sema::visit(ForRangeStmt* node) {
         parallelLoops.pop_back();
         finishParallelLoop(loop);
     }
+    endVersionLoop();
     scopes.pop_back();
 }
 
 void Sema::visit(ForCollectionStmt* node) {
+    blockVersioning(); // yalnızca en içteki döngüler sürümlenir
     if (node->isParallel)
         error(node, "'parallel' yalnizca aralik dongusunde kullanilabilir "
                     "(or. parallel for i in 0 .. len(liste) { ... })");

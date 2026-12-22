@@ -225,6 +225,29 @@ private:
     void visitLoopBody(LoopStmt* loop);
 
     // -----------------------------------------------------------------------
+    // Döngü sürümleme (SemaVersion.cpp)
+    //
+    // Gövdesi hiçbir listenin uzunluğunu değiştiremeyen en içteki aralık
+    // döngülerinde, döngü değişkeniyle yapılan liste erişimleri (l[i]) bir
+    // kez, döngüye girerken denetlenebilir. Kurallar dosyanın başında.
+    // -----------------------------------------------------------------------
+    struct VersionLoop {
+        ForRangeStmt* loop;
+        int bodyDepth;                          // döngü değişkeninin kapsamı
+        bool blocked = false;                   // gövdede sürümlemeyi engelleyen bir şey var
+        std::vector<std::string> callees;       // gövdeden doğrudan çağrılan fonksiyonlar
+        std::vector<ArrayAccessExpr*> accesses; // aday erişimler
+    };
+    std::vector<VersionLoop> versionLoops;      // içinde bulunulan aday döngüler
+    std::vector<VersionLoop> finishedVersionLoops;
+    void beginVersionLoop(ForRangeStmt* loop);
+    void endVersionLoop();
+    void blockVersioning();                     // içinde bulunulan bütün aday döngüler
+    void noteVersionAccess(ArrayAccessExpr* access);
+    void noteResize(const std::string& reason);
+    void finishLoopVersioning();
+
+    // -----------------------------------------------------------------------
     // Paralel döngü güvenliği (SemaParallel.cpp)
     //
     // `parallel for` gövdesinin yinelemeleri aynı anda çalışır. Derleyici,
@@ -273,6 +296,9 @@ private:
             const ASTNode* at;
         };
         std::vector<IndirectCall> indirectCalls;  // fonksiyon değeri üzerinden çağrılar
+        // Bir listenin uzunluğunu ya da verisinin yerini değiştirebilir (push,
+        // pop, free, remove ya da dolaylı çağrı); bkz. döngü sürümleme.
+        std::string resizeReason;
     };
     struct ParallelCall {
         std::string callee;
