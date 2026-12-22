@@ -16,7 +16,9 @@
 //   * Bir değişkenin değeri başka bir değişkene yazılırsa kopyası çıkarılır:
 //     `b = a` sonrasında a ve b bağımsızdır.
 //
-//   * Değişkene yeni değer atanınca eski belleği bırakılır.
+//   * Değişkene yeni değer atanınca eski belleği bırakılır. Yeni değer eleman
+//     eleman bir ifadeyse (x = x * 0.5 + b) ve değişken bu fonksiyonunsa,
+//     sonuç doğrudan eski belleğe yazılır (bkz. emitMatrixElementwiseInto).
 //
 //   * Blok bitince, o blokta tanımlanan matris değişkenleri bırakılır
 //     (freeScopes). return / break / continue ile çıkışlarda da aynısı.
@@ -204,6 +206,34 @@ void MLIRGenerator::emitMatrixElementwise(Expression* node) {
     setMatrixResult(matrixManager.elementwise(
         plan.inputs, typeManager.convert(node->type.elementType()), node->line,
         [&](mlir::ValueRange elements) { return evalMatrixExpr(*root, elements, loc); }, loc));
+}
+
+// Atamada değişkenin eski değeri, sağ taraf hesaplandıktan sonra zaten
+// bırakılacaktır; onun belleği sonuç için kullanılır (bkz.
+// MLIRMatrixManager::elementwiseInto). Değişken bu fonksiyonun sahip olduğu
+// bir matris olmalı: parametre belleği çağıranındır, başka değişkenlerin
+// belleği paylaşılmaz (matrisler değerdir).
+bool MLIRGenerator::emitMatrixElementwiseInto(Expression* node, mlir::Value slot) {
+    if (ctx.onDevice || !node->type.isMatrix()) return false;
+    if (!dynamic_cast<BinaryExpr*>(node) && !dynamic_cast<UnaryExpr*>(node) &&
+        !dynamic_cast<CastExpr*>(node))
+        return false;
+    auto bufferType = mlir::cast<mlir::MemRefType>(
+        mlir::cast<mlir::MemRefType>(slot.getType()).getElementType());
+    if (bufferType.getElementType() != typeManager.convert(node->type.elementType()))
+        return false;
+
+    auto loc = locOf(node);
+    MatrixExprPlan plan;
+    auto root = planMatrixExpr(node, plan);
+    // Eski değer girdiler hesaplandıktan sonra okunur (girdilerdeki çağrılar
+    // değişkeni değiştiremez, ama sıra yine de böyle anlaşılır kalır).
+    mlir::Value old = ctx.builder.create<mlir::memref::LoadOp>(loc, slot);
+    mlir::Value result = matrixManager.elementwiseInto(
+        plan.inputs, old, node->line,
+        [&](mlir::ValueRange elements) { return evalMatrixExpr(*root, elements, loc); }, loc);
+    ctx.builder.create<mlir::memref::StoreOp>(loc, result, slot);
+    return true;
 }
 
 // ===========================================================================

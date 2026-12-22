@@ -218,6 +218,73 @@ MLIRMatrixManager::Result MLIRMatrixManager::elementwise(llvm::ArrayRef<Value> i
     return {generic.getResult(0), out.buffer};
 }
 
+// `x = x * 0.5 + b` ya da `y = x * 0.5 + b` (y'nin eski değeri artık
+// gerekmez): sonuç, değişkenin kendi belleğine yazılır. Her deyimde yeni bir
+// matris ayırıp eskisini bırakmak, büyük matrislerde işlemin kendisinden
+// pahalıdır: ayrılan her bellek sayfası ilk dokunuşta işletim sisteminden
+// istenir (sayfa hatası) ve sıfırlanır.
+//
+//   %ayni = (target'ın şekli == sonucun şekli)
+//   %out  = scf.if %ayni { target } else { yeni bellek }
+//   linalg.generic ins(girdiler: memref) outs(%out: memref)
+//   scf.if !%ayni { target'ı bırak }
+//
+// Neden doğru: her eleman yalnızca girdilerin AYNI konumdaki elemanlarından
+// hesaplanır (bütün indeks eşlemeleri özdeş). Girdilerden biri target'ın
+// kendisi olsa bile (x = x * 0.5 + b), bir elemana yazılmadan önce o konum
+// okunmuştur ve başka hiçbir eleman o konumu okumaz. Eleman eleman olmayan
+// alt ifadeler (matmul, transpose, çağrılar) planlanırken önceden ayrı
+// belleklere hesaplanmıştır; skalerler (x[0, 0] dahil) de öyle.
+//
+// Bu işlem tensor değil bellek (memref) üzerinde kurulur: aynı belleği hem
+// okuyan hem yazan bir tensor işlemi, bufferization'ın `restrict`
+// varsayımını bozardı.
+Value MLIRMatrixManager::elementwiseInto(llvm::ArrayRef<Value> inputs, Value target, int line,
+                                         ElementFn body, Location loc) {
+    OpBuilder& b = ctx.builder;
+    const unsigned rank = rankOf(inputs[0]);
+    checkSameShape(inputs, line, loc);
+    auto sizes = shapeOf(inputs[0], loc);
+
+    Value same;
+    for (unsigned d = 0; d < rank; ++d) {
+        Value targetSize = b.create<memref::DimOp>(loc, target, static_cast<int64_t>(d));
+        Value equal = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, targetSize, sizes[d]);
+        same = same ? b.create<arith::AndIOp>(loc, same, equal).getResult() : equal;
+    }
+
+    auto choose = b.create<scf::IfOp>(loc, TypeRange{target.getType()}, same,
+                                      /*addThenBlock=*/true, /*addElseBlock=*/true);
+    {
+        OpBuilder::InsertionGuard guard(b);
+        b.setInsertionPointToStart(choose.thenBlock());
+        b.create<scf::YieldOp>(loc, target);
+        b.setInsertionPointToStart(choose.elseBlock());
+        b.create<scf::YieldOp>(loc, allocateBuffer(sizes, elementTypeOf(target), loc));
+    }
+    Value out = choose.getResult(0);
+
+    llvm::SmallVector<Value, 4> buffers;
+    for (Value input : inputs) buffers.push_back(toBuffer(input, loc));
+    llvm::SmallVector<AffineMap, 4> maps(inputs.size() + 1, b.getMultiDimIdentityMap(rank));
+    llvm::SmallVector<utils::IteratorType, 4> iterators(rank, utils::IteratorType::parallel);
+    b.create<linalg::GenericOp>(
+        loc, TypeRange(), ValueRange(buffers), ValueRange(out), maps, iterators,
+        [&](OpBuilder& nested, Location nestedLoc, ValueRange args) {
+            nested.create<linalg::YieldOp>(nestedLoc, body(args.drop_back()));
+        });
+
+    Value one = b.create<arith::ConstantIntOp>(loc, 1, 1);
+    Value differs = b.create<arith::XOrIOp>(loc, same, one);
+    auto release = b.create<scf::IfOp>(loc, differs, /*withElseRegion=*/false);
+    {
+        OpBuilder::InsertionGuard guard(b);
+        b.setInsertionPointToStart(release.thenBlock());
+        freeBuffer(target, loc);
+    }
+    return out;
+}
+
 // Toplam: çıktı sıfır boyutlu bir tensor'dur (tek değer) ve bütün boyutlar
 // "reduction"dır. Biriktirici yığıtta durur; ara matris ayrılmaz.
 Value MLIRMatrixManager::sum(llvm::ArrayRef<Value> inputs, mlir::Type elementType, int line,

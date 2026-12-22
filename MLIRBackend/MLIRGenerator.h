@@ -254,6 +254,10 @@ private:
     /// Eleman eleman matris ifadesini (a + b * 2, -a, tip dönüşümü ...) tek
     /// bir işlem olarak üretir.
     void emitMatrixElementwise(Expression* node);
+    /// `x = <eleman eleman ifade>`: x bu fonksiyonun sahip olduğu bir matris
+    /// değişkeniyse (`slot`) sonuç yeni belleğe değil x'in belleğine yazılır.
+    /// Uygulanamıyorsa (ifade eleman eleman değil, tipler farklı, GPU) false.
+    bool emitMatrixElementwiseInto(Expression* node, mlir::Value slot);
     std::unique_ptr<MatrixExprNode> planMatrixExpr(Expression* expr, MatrixExprPlan& plan);
     mlir::Value evalMatrixExpr(const MatrixExprNode& node, mlir::ValueRange elements,
                                mlir::Location loc);

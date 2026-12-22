@@ -158,6 +158,13 @@ void MLIRGenerator::visit(AssignmentStmt* node) {
         return;
     }
 
+    // x = x * 0.5 + b: sonuç x'in kendi belleğine yazılır, yeni matris ayrılmaz.
+    if (mlir::Value slot = ownedMatrixSlot(node->target.get());
+        slot && emitMatrixElementwiseInto(node->value.get(), slot)) {
+        flushTemporaries(loc);
+        return;
+    }
+
     mlir::Value value = emitExpr(node->value.get());
 
     if (auto* ident = dynamic_cast<Identifier*>(node->target.get())) {

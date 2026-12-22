@@ -101,6 +101,12 @@ public:
     /// Şekiller uyuşmazsa program hata mesajıyla durur (`line`: kaynak satırı).
     Result elementwise(llvm::ArrayRef<mlir::Value> inputs, mlir::Type resultElementType,
                        int line, ElementFn body, mlir::Location loc);
+    /// elementwise'ın aynısı, ama sonuç yeni bir belleğe değil `target`a
+    /// (değeri artık gerekmeyen bir değişkenin belleği) yazılır. Şekil
+    /// uymuyorsa yeni bellek ayrılır ve `target` bırakılır. Sonucun durduğu
+    /// bellek döner (sahibi değişkendir; geçici değildir).
+    mlir::Value elementwiseInto(llvm::ArrayRef<mlir::Value> inputs, mlir::Value target,
+                                int line, ElementFn body, mlir::Location loc);
     /// Eleman eleman hesaplanan değerlerin toplamı (skaler). Ara matris ayrılmaz.
     mlir::Value sum(llvm::ArrayRef<mlir::Value> inputs, mlir::Type elementType,
                     int line, ElementFn body, mlir::Location loc);
