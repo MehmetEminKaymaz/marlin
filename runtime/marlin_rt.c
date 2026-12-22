@@ -208,6 +208,16 @@ void marlin_print_f32(float value) {
 //
 // 0 adresi boş string sayılır: başlangıç değeri verilmemiş değişkenler ve
 // sıfırlanmış dizi elemanları böyledir.
+//
+// KAPASİTE — yerinde ekleme
+//
+// Çalışırken ayrılan her stringin bloğundan hemen önce (adresin 8 bayt
+// gerisinde) kapasitesi durur: veri için ayrılmış bayt sayısı (sondaki \0
+// hariç; uzunluktan büyük ya da ona eşit). marlin_str_append, stringi
+// başka tutan yoksa (sayaç 1) eklenen baytları sonuna yazar; yer yetmezse
+// kapasite iki katına büyür (döngüde biriktirmek toplamda doğrusal iş olur).
+// Değişmezlik bozulmaz: stringi gören tek yer onu değiştirendir. Literallerin
+// kapasitesi yoktur; sayaçları sayılmadığı için onlara hiç eklenmez.
 
 typedef struct {
     int64_t refs;
@@ -273,14 +283,33 @@ void marlin_rt_exit(int32_t code) {
     mr_exit_now(code);
 }
 
+// Kapasite alanı: bloğun önündeki 8 bayt.
+#define STRING_PREFIX ((size_t)sizeof(int64_t))
+
+static int64_t* capacity_of(MarlinString* s) { return (int64_t*)(void*)((char*)s - STRING_PREFIX); }
+
+// En az `capacity` baytlık veri için ayrılacak toplam boyut. malloc zaten 16
+// baytın katlarıyla ayırır; artan kısım da kapasiteye katılır.
+static size_t string_block_size(int64_t* capacity) {
+    const size_t fixed = STRING_PREFIX + sizeof(MarlinString) + 1;
+    const size_t total = (fixed + (size_t)*capacity + 15) & ~(size_t)15;
+    *capacity = (int64_t)(total - fixed);
+    return total;
+}
+
+static _Noreturn void string_out_of_memory(void) {
+    begin_panic();
+    fputs("calisma zamani hatasi: string icin bellek ayrilamadi\n", stderr);
+    fail();
+}
+
 // `length` baytlık yeni bir string ayırır; içeriğini çağıran doldurur.
 static MarlinString* str_alloc(int64_t length) {
-    MarlinString* s = malloc(sizeof(MarlinString) + (size_t)length + 1);
-    if (!s) {
-        begin_panic();
-        fputs("calisma zamani hatasi: string icin bellek ayrilamadi\n", stderr);
-        fail();
-    }
+    int64_t capacity = length;
+    char* block = malloc(string_block_size(&capacity));
+    if (!block) string_out_of_memory();
+    MarlinString* s = (MarlinString*)(void*)(block + STRING_PREFIX);
+    *capacity_of(s) = capacity;
     s->refs = 1;
     if (string_check_enabled()) __atomic_add_fetch(&live_strings, 1, __ATOMIC_RELAXED);
     s->length = length;
@@ -310,7 +339,7 @@ void marlin_str_retain(int64_t s) {
 // marlin_str_release karşılığı da bunu çağırır; bkz. RuntimeInline.cpp.)
 void marlin_str_free(int64_t s) {
     if (string_check_enabled()) __atomic_sub_fetch(&live_strings, 1, __ATOMIC_RELAXED);
-    free((void*)(intptr_t)s);
+    free(capacity_of((MarlinString*)(intptr_t)s));
 }
 
 // Stringi tutan yerlerden biri onu bıraktı; kimse kalmadıysa bellek geri verilir.
@@ -327,6 +356,36 @@ int64_t marlin_str_concat(int64_t a, int64_t b) {
     memcpy(s->data, str_data(a), (size_t)la);
     memcpy(s->data + la, str_data(b), (size_t)lb);
     return (int64_t)(intptr_t)s;
+}
+
+// a + b; a'nın başvurusu bu fonksiyona devredilir, sonucun başvurusu
+// çağıranındır. a'yı başka tutan yoksa b onun sonuna eklenir (bkz. KAPASİTE);
+// tutan varsa (ya da a literalse) yeni bir string üretilir, a bırakılır.
+// Derleyici `a + b + c` içindeki `a + b` (deyimin geçicisi) ve `s = s + x`
+// (s yerel değişken) için kullanır (bkz. MLIRGeneratorString.cpp).
+int64_t marlin_str_append(int64_t a, int64_t b) {
+    const int64_t lb = str_length(b);
+    if (lb == 0) return a;
+    // (b == a: a'nın belleği taşınabilir, b'nin baytları ondan okunuyor.)
+    if (a && a != b && __atomic_load_n(&str_of(a)->refs, __ATOMIC_ACQUIRE) == 1) {
+        MarlinString* s = (MarlinString*)(intptr_t)a;
+        const int64_t la = s->length;
+        if (la + lb > *capacity_of(s)) {
+            int64_t capacity = *capacity_of(s) * 2;
+            if (capacity < la + lb) capacity = la + lb;
+            char* block = realloc(capacity_of(s), string_block_size(&capacity));
+            if (!block) string_out_of_memory();
+            s = (MarlinString*)(void*)(block + STRING_PREFIX);
+            *capacity_of(s) = capacity;
+        }
+        memcpy(s->data + la, str_data(b), (size_t)lb);
+        s->length = la + lb;
+        s->data[la + lb] = '\0';
+        return (int64_t)(intptr_t)s;
+    }
+    const int64_t result = marlin_str_concat(a, b);
+    marlin_str_release(a);
+    return result;
 }
 
 // Sözlük sırası (bayt bayt): negatif a < b, sıfır eşit, pozitif a > b.

@@ -1,0 +1,124 @@
+// output: 1000 0 9 9
+// output: abc abcx
+// output: xyxy abab
+// output: abc-abc
+// output: merhaba! merhaba
+// output: k7-3 k7-3x
+// output: bir+iki+uc bir
+// output: ali aliX
+// output: a a
+// output: 3 true b
+// output: b b c
+// output: elmaX elma
+// output: c 2
+// output: 2 4
+// output: 24
+// leaks: 0
+// Yerinde ekleme (s = s + x; a + b + c) ve sayaçsız eleman okuma (bkz.
+// AST/SemaRefcount.cpp): sonuçlar her zamanki gibi olmalı, başka yerin
+// tuttuğu stringler değişmemeli, bellek sızmamalı.
+
+struct Kisi {
+    string ad;
+}
+
+func unle(string s) -> string {
+    s = s + "!";
+    return s;
+}
+
+func al(list<string> l) -> string {
+    return pop(l);
+}
+
+func ikinci(string a, string b) -> string {
+    return b;
+}
+
+func main() -> void {
+    // Döngüde biriktirme (kapasite büyür).
+    string s = "";
+    for i in 0 .. 1000 {
+        s = s + str(i % 10);
+    }
+    print(len(s), s[0], s[9], s[999]);
+
+    // Başka bir değişken de tutuyor: o değişmemeli.
+    string a = "ab" + "c";
+    string t = a;
+    a = a + "x";
+    print(t, a);
+
+    // s = s + s ve s = s + "a" + s: s sağda yine geçiyor (yerinde yapılmaz).
+    string x = "x" + "y";
+    x = x + x;
+    string y = "ab";
+    y = y + y;
+    print(x, y);
+    string z = "a" + "bc";
+    z = z + "-" + z;
+    print(z);
+
+    // Parametre: çağıranın stringi değişmemeli.
+    string m = "merhaba" + "";
+    print(unle(m), m);
+
+    // Geçiciye ekleme: str(i) + "-" ...; sonuç saklanır, sonra yine eklenir.
+    int64 k = 7;
+    string g = "k" + str(k) + "-" + str(k % 4);
+    string h = g + "x";
+    print(g, h);
+
+    // Liste elemanı + ...: eleman değişmemeli.
+    list<string> l = ["bir" + "", "iki", "uc"];
+    string birlesik = l[0] + "+" + l[1] + "+" + l[2];
+    print(birlesik, l[0]);
+
+    // Struct alanı ve kopyası.
+    Kisi p = Kisi("ali" + "");
+    Kisi q = p;
+    p.ad = p.ad + "X";
+    print(q.ad, p.ad);
+
+    // Başlangıç değeri verilmemiş ve literal string.
+    string bos;
+    bos = bos + "a";
+    string lit = "";
+    lit = lit + "a";
+    print(bos, lit);
+
+    // Sayaçsız okumalar: yalnızca okuyan deyimler, kendine atama.
+    list<string> harfler = ["a" + "", "b" + "", "c" + ""];
+    print(len(harfler), harfler[1] == "b", harfler[1]);
+    harfler[0] = harfler[1];
+    harfler[1] = harfler[1];
+    print(harfler[0], harfler[1], harfler[2]);
+    map<int, string> meyve = [];
+    meyve[1] = "elma" + "";
+    string eski = meyve[1];
+    meyve[1] = meyve[1] + "X";
+    print(meyve[1], eski);
+
+    // Aynı deyimde eleman çıkaran çağrı: okunan değer yine geçerli olmalı.
+    list<string> son = ["a" + "", "b" + "", "c" + ""];
+    string sonuncu = ikinci(son[0], al(son));
+    print(sonuncu, len(son));
+
+    // Paralel döngüde paylaşılan stringleri okuma.
+    list<string> adlar = ["ab" + "", "abcd" + ""];
+    list<int64> r = [0, 0, 0, 0];
+    parallel for i in 0 .. 4 {
+        r[i] = len(adlar[i % 2]);
+    }
+    print(r[0], r[3]);
+    int64 toplam = 0;
+    for i in 0 .. 4 { toplam = toplam + r[i] * 2; }
+    print(toplam);
+
+    free(l);
+    free(harfler);
+    free(meyve);
+    free(son);
+    free(adlar);
+    free(r);
+}

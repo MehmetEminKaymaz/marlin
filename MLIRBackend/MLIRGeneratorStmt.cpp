@@ -151,6 +151,13 @@ void MLIRGenerator::visit(AssignmentStmt* node) {
         return;
     }
 
+    if (node->appendInPlace) {
+        auto* ident = static_cast<Identifier*>(node->target.get());
+        emitAppendInPlace(node, scopeManager.lookupVariable(ident->name));
+        flushTemporaries(loc);
+        return;
+    }
+
     mlir::Value value = emitExpr(node->value.get());
 
     if (auto* ident = dynamic_cast<Identifier*>(node->target.get())) {

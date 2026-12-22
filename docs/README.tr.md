@@ -300,6 +300,8 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `json_tipli.marl` | `from_json` / `to_json`: iç içe struct, liste, map, gidiş-dönüş, yolu ile tip hatası, aralık denetimi |
 | `hatalar_json.marl` | `from_json` / `to_json`'un hatalı kullanımı |
 | `paralel_ic_ice.marl` | İç içe ve çağrı üzerinden iç içe paralel döngüler (az çekirdekte kilitlenmemeli) |
+| `calisma_zamani_ir.marl`, `string_sinir_disi_negatif.marl` | Çalışma zamanının IR olarak üretilen parçaları C karşılıklarıyla aynı sonucu verir: string uzunluğu, karşılaştırma, indeks (negatif indeks hatası), map araması (büyüyen tablo, silinmiş yuvalar, negatif / char / uint anahtarlar), `str()` sınır değerleri |
+| `string_ekleme.marl` | Yerinde ekleme ve sayaçsız okuma: başka yerin tuttuğu string değişmez (değişken, parametre, liste elemanı, struct kopyası), `s = s + s`, aynı deyimde eleman çıkaran çağrı, paralel döngüde okuma; sızıntı yok |
 | `dongu_surumleme.marl`, `dongu_surumleme_sinir.marl`, `dongu_surumleme_negatif.marl` | Döngü sürümleme: hızlı sürümün sonuçları (takma ad, `step`, `continue`, struct listesi, boş aralık, işaretsiz döngü değişkeni), listeyi kısaltan fonksiyon çağıran döngünün sürümlenmemesi; sınır dışı ve negatif indekste hatanın aynı turda verilmesi |
 | `modul_import.marl` | `import`, `as`, `from`: başka dosyalardaki fonksiyon ve globaller, alt dizin, birbirini import eden modüller |
 | `modul_gpu.marl` | Başka modüldeki `@GPU` fonksiyonların CPU'dan, GPU'dan ve çekirdek içinden çağrılması |
@@ -491,6 +493,9 @@ cmake-build-debug/marlin deneme.marl --emit=llvm-ir -O2 -o o2.ll
 | Bütün fonksiyonlar `nounwind`, `main` dışındakiler `internal` | aynı yer | Program tek modül: kullanılmayan silinir, fonksiyonlar içselleştirilir, sabitler yayılır |
 | Bellek erişimlerinin sınıfı (TBAA): memref tanımlayıcısı / eleman verisi | `LLVMLowering.cpp`, `tagMemoryAccesses` | Elemana yazmak listenin hücresini (veri adresi, uzunluk) değiştirmez; hücre döngüde yeniden okunmaz |
 | Döngü sürümleme | `AST/SemaVersion.cpp`, `MLIRGeneratorStmt.cpp` (`emitVersionedLoop`) | Uzunluğu değişmeyen listelere `l[i]` ile erişen en içteki döngüler, bütün indeksler sınır içindeyse denetimsiz (vektörleşebilen) sürümle çalışır; değilse denetimli sürümle, hata aynı turda aynı mesajla |
+| Çalışma zamanının sık çağrılan parçaları LLVM IR olarak | `LLVMBackend/RuntimeInline.cpp` | `len(s)`, string sayacı, `s[i]`, string karşılaştırması, tamsayı anahtarlı map araması programın içine alınır; yavaş yollar C'deki fonksiyonlara gider. C yapılarının yerleşimi `_Static_assert` ile denetlenir |
+| Sayaçsız eleman okuma | `AST/SemaRefcount.cpp`, `MLIRGeneratorList.cpp` (`borrowElement`) | Deyimde eleman bırakabilen bir işlem (çağrı, `push` / `pop` / `free` / `remove` ...) yoksa listeden / map'ten okunan string için sayaç (atomik) artırılmaz; paralel döngüde çekirdekler sayaç için yarışmaz |
+| Yerinde ekleme | `AST/SemaRefcount.cpp`, `MLIRGeneratorString.cpp`, `marlin_str_append` | `s = s + x` (s yerel) ve `a + b + c` içindeki geçici: stringi başka tutan yoksa eklenen baytlar onun belleğine yazılır, kapasite iki katına büyür (döngüde biriktirmek doğrusal iş) |
 | `--cpu` | `NativeCodegen.cpp` | Varsayılan taşınabilir; `native` / `x86-64-v3` daha geniş vektör komutları |
 
 Bir döngünün sürümlenip sürümlenmediği `--emit=mlir` çıktısında görünür: sürümlenen döngü `scf.if` ile iki kez üretilir, ilk kopyasında `marlin_panic_index` çağrısı yoktur. Sürümlemeyi engelleyen şeyler (gövdede `push` / `pop` / `free` / `remove`, iç içe döngü, `break` / `return`, dolaylı çağrı, listeyi değiştiren bir fonksiyonun çağrılması ...) `SemaVersion.cpp`'nin başında yazılıdır.

@@ -714,6 +714,8 @@ void Sema::visit(LambdaExpr* node) {
     parallelLoops.clear();
     std::vector<VersionLoop> outerVersion = std::move(versionLoops);
     versionLoops.clear();
+    std::vector<RefcountUnit> outerUnits = std::move(refcountUnits);
+    refcountUnits.clear();
     FunctionEffects* outerEffects = currentEffects;
     currentEffects = &effects[lambdaKey(node)];
     const std::string outerFunction = currentFunction;
@@ -724,8 +726,10 @@ void Sema::visit(LambdaExpr* node) {
 
     declareParams(node->params, params);
     if (node->exprBody) {
+        beginRefcountUnit(); // ifade gövdesi tek bir deyim gibidir
         check(node->exprBody);
         if (!ret.isVoid()) coerce(node->exprBody, ret);
+        endRefcountUnit();
     } else {
         node->blockBody->accept(*this);
         if (!ret.isVoid() && !ret.isError() && !alwaysReturns(node->blockBody.get()))
@@ -738,6 +742,7 @@ void Sema::visit(LambdaExpr* node) {
     flow = std::move(outerFlow);
     parallelLoops = std::move(outerParallel);
     versionLoops = std::move(outerVersion);
+    refcountUnits = std::move(outerUnits);
     currentEffects = outerEffects;
     currentFunction = outerFunction;
     gpuFunction = outerGpu;
@@ -767,6 +772,7 @@ void Sema::visit(StringLiteral* node)  { node->type = SemType::String(); }
 void Sema::visit(CastExpr*) {} // Sema'nın kendi eklediği düğüm; tipi zaten yazılı
 
 void Sema::visit(Identifier* node) {
+    noteName(node->name);
     const bool isAccessTarget = skipWholeRead;
     const bool isCallee = identIsCallee;
     const bool iterated = identIsIterated;
@@ -968,6 +974,7 @@ void Sema::visit(ListLiteral* node) {
 }
 
 void Sema::visit(ArrayAccessExpr* node) {
+    noteElementRead(node);
     const bool isWrite = accessIsWrite;
     accessIsWrite = false;
     node->type = SemType::Error();
@@ -1352,11 +1359,22 @@ void Sema::visit(FunctionCallExpr* node) {
             }
             node->builtin = lookupBuiltin(ident->name);
             if (node->builtin != Builtin::None) {
+                // Listeyi / map'i değiştiren ya da çalışma zamanına veren
+                // yerleşikler eleman bırakabilir (bkz. SemaRefcount.cpp).
+                switch (node->builtin) {
+                    case Builtin::Push: case Builtin::Pop: case Builtin::Free: case Builtin::Remove:
+                    case Builtin::Await: case Builtin::Scan: case Builtin::ToJson: case Builtin::FromJson:
+                        noteMayRelease();
+                        break;
+                    default:
+                        break;
+                }
                 checkBuiltinCall(node, ident->name, expected);
                 return;
             }
         }
     }
+    noteMayRelease(); // fonksiyon çağrısı (bkz. SemaRefcount.cpp)
 
     identIsCallee = dynamic_cast<Identifier*>(node->target.get()) != nullptr;
     SemType callee = check(node->target);
@@ -1528,7 +1546,11 @@ void Sema::visit(BinaryExpr* node) {
 
 void Sema::visit(BlockStmt* node) {
     scopes.emplace_back();
-    for (auto& stmt : node->statements) stmt->accept(*this);
+    for (auto& stmt : node->statements) {
+        beginRefcountUnit(); // (bkz. SemaRefcount.cpp)
+        stmt->accept(*this);
+        endRefcountUnit();
+    }
     scopes.pop_back();
 }
 
@@ -1655,6 +1677,7 @@ void Sema::visit(AssignmentStmt* node) {
     if (value.isVoid())
         return error(node->value.get(), "void donduren bir ifade atanamaz");
     coerce(node->value, target);
+    noteAppendCandidate(node);
 }
 
 void Sema::visit(IfStmt* node) {

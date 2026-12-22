@@ -248,6 +248,28 @@ private:
     void finishLoopVersioning();
 
     // -----------------------------------------------------------------------
+    // Sayaçsız okuma ve yerinde ekleme (SemaRefcount.cpp)
+    //
+    // Deyim deyim: deyimde hiçbir liste, map ya da dizi elemanı
+    // bırakılamıyorsa elemandan okunan string için sayaç artırılmaz
+    // (ArrayAccessExpr::borrowed). `s = s + ...` yerinde eklemeye çevrilir
+    // (AssignmentStmt::appendInPlace). Kurallar dosyanın başında.
+    // -----------------------------------------------------------------------
+    struct RefcountUnit {
+        bool releases = false;                       // eleman bırakabilen bir işlem var
+        std::vector<ArrayAccessExpr*> reads;         // deyimdeki eleman okumaları
+        std::unordered_map<std::string, int> names;  // yerel isimlerin geçme sayısı
+        AssignmentStmt* append = nullptr;            // s = s + ... adayı
+    };
+    std::vector<RefcountUnit> refcountUnits;     // içinde bulunulan deyimler (iç içe)
+    void beginRefcountUnit();
+    void endRefcountUnit();
+    void noteElementRead(ArrayAccessExpr* access);
+    void noteName(const std::string& name);
+    void noteMayRelease();
+    void noteAppendCandidate(AssignmentStmt* node);
+
+    // -----------------------------------------------------------------------
     // Paralel döngü güvenliği (SemaParallel.cpp)
     //
     // `parallel for` gövdesinin yinelemeleri aynı anda çalışır. Derleyici,

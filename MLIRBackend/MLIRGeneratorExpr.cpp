@@ -198,8 +198,9 @@ void MLIRGenerator::visit(ArrayAccessExpr* node) {
     mlir::Value memref = emitExpr(node->target.get());
     mlir::Value index  = toIndex(emitExpr(node->indices[0].get()), node->indices[0]->type, loc);
     lastValue = ctx.builder.create<mlir::memref::LoadOp>(loc, memref, mlir::ValueRange(index));
-    // Okunan string bu deyimin başvurusu olur (bkz. MLIRGeneratorString.cpp).
-    if (node->type.isString()) {
+    // Okunan string bu deyimin başvurusu olur (bkz. MLIRGeneratorString.cpp);
+    // deyimde eleman bırakılamıyorsa ödünç alınır (bkz. AST/SemaRefcount.cpp).
+    if (node->type.isString() && !node->borrowed) {
         retainString(lastValue, loc);
         stringResult(lastValue);
     }
@@ -574,6 +575,12 @@ void MLIRGenerator::visit(BinaryExpr* node) {
 
     mlir::Value right = emitExpr(node->right.get());
     if (node->left->type.isString()) {
+        // a + b + c: `a + b` bu deyimin geçicisidir, başkası tutmaz; c onun
+        // belleğine eklenir (başvurusu eklemeye devredilir).
+        if (node->op == BinaryExpr::Add && takeTemporary(left)) {
+            lastValue = stringResult(appendString(left, right, loc));
+            return;
+        }
         lastValue = builtinManager.buildStringBinary(node->op, left, right, loc);
         if (node->op == BinaryExpr::Add) stringResult(lastValue);
         return;

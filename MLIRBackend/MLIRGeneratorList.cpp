@@ -52,11 +52,12 @@ mlir::Value MLIRGenerator::adoptElement(mlir::Value value, const SemType& type, 
 }
 
 mlir::Value MLIRGenerator::borrowElement(mlir::Value stored, const SemType& type,
-                                         mlir::Location loc) {
+                                         mlir::Location loc, bool borrowed) {
     // Matris, ifade içinde tensor olarak görülür (salt okunur: bellek listenindir).
     if (type.isMatrix()) return matrixManager.toTensor(stored, /*writable=*/false, loc);
-    // String / task: okunan değer bu deyimin başvurusu olur (bkz. MLIRGeneratorString.cpp).
-    if (isHandle(type)) {
+    // String / task: okunan değer bu deyimin başvurusu olur (bkz. MLIRGeneratorString.cpp);
+    // deyimde eleman bırakılamıyorsa ödünç alınır (bkz. AST/SemaRefcount.cpp).
+    if (isHandle(type) && !borrowed) {
         retainHandle(stored, type, loc);
         handleResult(stored, type);
     }
@@ -94,7 +95,7 @@ MLIRGenerator::Values MLIRGenerator::emitElement(ArrayAccessExpr* node, size_t b
         mlir::Value stored = fast
             ? listManager.loadAt((*fast)[begin + i], index, loc)
             : listManager.loadElement(cells[i], index, node->line, loc, /*checked=*/i == 0);
-        values.push_back(borrowElement(stored, columns[begin + i].type.elementType(), loc));
+        values.push_back(borrowElement(stored, columns[begin + i].type.elementType(), loc, node->borrowed));
     }
     return values;
 }

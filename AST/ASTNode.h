@@ -160,6 +160,9 @@ public:
     // listesine döngü değişkeniyle erişim. Döngünün hızlı sürümünde sınır
     // denetimsiz, döngüden önce okunmuş veriden yapılır.
     bool versioned = false;
+    // Sema: okunan string (ya da görev) değeri için sayaç artırılmaz; deyimde
+    // hiçbir eleman bırakılamaz (bkz. SemaRefcount.cpp).
+    bool borrowed = false;
     explicit ArrayAccessExpr(std::unique_ptr<Expression> t) : target(std::move(t)) {}
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
@@ -264,6 +267,10 @@ class AssignmentStmt : public Statement {
 public:
     std::unique_ptr<Expression> target;
     std::unique_ptr<Expression> value;
+    // Sema: s = s + a (+ b ...) — s yerel bir string değişkeni ve sağ tarafın
+    // geri kalanında geçmiyor: eklemeler s'nin kendi belleğinde yapılabilir
+    // (marlin_str_append; bkz. SemaRefcount.cpp).
+    bool appendInPlace = false;
 
     AssignmentStmt(std::unique_ptr<Expression> t, std::unique_ptr<Expression> v)
         : target(std::move(t)), value(std::move(v)) {}

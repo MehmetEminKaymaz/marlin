@@ -114,7 +114,7 @@ MLIRGenerator::Values MLIRGenerator::emitMapElement(ArrayAccessExpr* node, size_
     for (size_t i = begin; i < begin + count; ++i) {
         mlir::Value stored = listManager.loadElement(parts[kMapValuesLeafPos + i], row, node->line, loc,
                                                      /*checked=*/false);
-        values.push_back(borrowElement(stored, types[i], loc));
+        values.push_back(borrowElement(stored, types[i], loc, node->borrowed));
     }
     return values;
 }

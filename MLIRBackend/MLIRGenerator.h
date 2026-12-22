@@ -296,6 +296,14 @@ private:
     /// devralır, başkasınınsa sayacını artırır.
     mlir::Value ownString(mlir::Value value, mlir::Location loc);
     mlir::Value ownHandle(mlir::Value value, const SemType& type, mlir::Location loc);
+    /// Değer bu deyimin geçici stringiyse kayıttan çıkarır (başvurusu artık
+    /// çağıranındır) ve true döner.
+    bool takeTemporary(mlir::Value value);
+    /// owned + tail: `owned`ın başvurusu devredilir; kimse tutmuyorsa tail
+    /// onun belleğine eklenir (marlin_str_append). Sonucun başvurusu çağıranındır.
+    mlir::Value appendString(mlir::Value owned, mlir::Value tail, mlir::Location loc);
+    /// s = s + a (+ b ...) — AssignmentStmt::appendInPlace.
+    void emitAppendInPlace(AssignmentStmt* node, mlir::Value storage);
     /// Diziyi kopyalar. String dizisinde her elemanın sayacı artar;
     /// `releaseOld`: hedefin eski elemanları bırakılır (hedef başlatılmışsa).
     void copyArray(mlir::Value source, mlir::Value target, const SemType& type, bool releaseOld,
@@ -332,7 +340,9 @@ private:
     /// yeni bir bellek).
     mlir::Value adoptElement(mlir::Value value, const SemType& type, int line, mlir::Location loc);
     /// Listede saklanan elemanın ifade olarak değeri (ödünç: bellek listenindir).
-    mlir::Value borrowElement(mlir::Value stored, const SemType& type, mlir::Location loc);
+    // `borrowed`: deyimde eleman bırakılamaz; sayaç artırılmaz (ArrayAccessExpr::borrowed).
+    mlir::Value borrowElement(mlir::Value stored, const SemType& type, mlir::Location loc,
+                              bool borrowed = false);
     void releaseElement(mlir::Value stored, const SemType& type, mlir::Location loc);
     /// liste[i] — elemanın [begin, begin + count) yaprakları.
     Values emitElement(ArrayAccessExpr* node, size_t begin, size_t count);
