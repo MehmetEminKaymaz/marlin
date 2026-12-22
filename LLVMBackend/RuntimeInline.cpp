@@ -30,7 +30,8 @@
 //   marlin_map_find     tamsayı anahtarlarda tablo araması burada yapılır;
 //                       string anahtarlar ve henüz kullanılmamış (anahtar
 //                       türü belirlenmemiş) tablolar C'deki asıl fonksiyona
-//                       gider
+//                       gider. "Yalnızca okur" diye işaretlenir: aynı
+//                       aramalar birleşir (bkz. markReadOnly)
 //
 // Her biri C'deki karşılığıyla aynı sonucu verir; iki taraf aynı veriyi aynı
 // atomik işlemlerle kullanır, çalışma zamanının kendi çağrıları (std
@@ -94,7 +95,11 @@ public:
         replace("marlin_str_compare", llvm::FunctionType::get(i32, {i64, i64}, false),
                 [&](llvm::Function* runtime) { return build("str_compare", runtime, &RuntimeBuilder::buildCompare); });
         replace("marlin_map_find", llvm::FunctionType::get(i64, {i64, i64, i32}, false),
-                [&](llvm::Function* runtime) { return build("map_find", runtime, &RuntimeBuilder::buildMapFind); });
+                [&](llvm::Function* runtime) {
+                    llvm::Function* find = build("map_find", runtime, &RuntimeBuilder::buildMapFind);
+                    markReadOnly(find, runtime);
+                    return find;
+                });
     }
 
 private:
@@ -118,6 +123,21 @@ private:
         placeholder->replaceAllUsesWith(inlined);
         placeholder->eraseFromParent();
         if (runtime->use_empty()) runtime->eraseFromParent();
+    }
+
+    // Map araması belleğe yazmaz. LLVM, arada belleğe yazılmayan iki aynı
+    // aramayı (aynı tablo, aynı anahtar) tek aramaya indirir:
+    //
+    //   if has(m, k) { m[k] = m[k] + 1; } else { m[k] = 1; }
+    //
+    // üç arama yapardı; bir arama kalır. Bunun için çağrı programın içine
+    // alınmaz (içine alınmış iki arama döngüsünü LLVM birleştiremez).
+    // willreturn verilmez: başlatılmamış map'te C fonksiyonu programı durdurur;
+    // sonucu kullanılmayan arama da bu yüzden silinmez.
+    void markReadOnly(llvm::Function* function, llvm::Function* runtime) {
+        function->setOnlyReadsMemory();
+        function->addFnAttr(llvm::Attribute::NoInline);
+        runtime->setOnlyReadsMemory();
     }
 
     llvm::Function* build(llvm::StringRef name, llvm::Function* runtime, Body body) {

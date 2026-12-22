@@ -153,9 +153,14 @@ int64_t marlin_map_new(void) {
     return (int64_t)(intptr_t)map;
 }
 
+// Belleğe yazmaz: derleyici aynı tabloda aynı anahtarın art arda aramalarını
+// (`if has(m, k) { m[k] = m[k] + 1 }`) tek aramaya indirebilsin diye
+// LLVM'e "yalnızca okur" diye bildirilir (bkz. LLVMBackend/RuntimeInline.cpp).
+// Anahtar türü henüz belirlenmemişse tabloya hiç eklenmemiştir: boştur.
 int64_t marlin_map_find(int64_t handle, int64_t key, int32_t is_string) {
+    (void)is_string;
     Map* map = map_of(handle);
-    set_kind(map, is_string);
+    if (map->is_string < 0) return -1;
     Slot* slot = lookup(map, key, hash_key(map, key));
     return slot ? slot->row : -1;
 }
