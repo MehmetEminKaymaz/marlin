@@ -1,0 +1,18 @@
+// CPU'da eleman eleman matris ifadesi: x = x * 0.5 + b, 2048x2048 float64 x 20.
+func adimlar(matrix<float64> a, matrix<float64> b, int n) -> matrix<float64> {
+    matrix<float64> x = a;
+    for k in 0 .. n {
+        x = x * 0.5 + b;
+    }
+    return x;
+}
+
+func main() -> void {
+    matrix<float64> a = fill(2048, 2048, 1.0);
+    matrix<float64> b = fill(2048, 2048, 0.25);
+    float64 once = time();
+    matrix<float64> x = adimlar(a, b, 20);
+    float64 sure = time() - once;
+    print("eleman_ms", sure * 1000.0);
+    print("sagla", x[17, 33], x[2047, 2047]);
+}

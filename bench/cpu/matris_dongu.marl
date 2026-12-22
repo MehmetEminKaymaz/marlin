@@ -1,0 +1,31 @@
+// Elle yazılmış matris çarpımı (i-k-j sırası): iki boyutlu indeksleme ve
+// sınır denetimi. 512x512 float64. (Yerleşik matmul ayrıca ölçülür: matmul.marl)
+func carp(matrix<float64> a, matrix<float64> b, int n) -> matrix<float64> {
+    matrix<float64> c = zeros(n, n);
+    for i in 0 .. n {
+        for k in 0 .. n {
+            float64 aik = a[i, k];
+            for j in 0 .. n {
+                c[i, j] = c[i, j] + aik * b[k, j];
+            }
+        }
+    }
+    return c;
+}
+
+func main() -> void {
+    int n = 512;
+    matrix<float64> a = zeros(n, n);
+    matrix<float64> b = zeros(n, n);
+    for i in 0 .. n {
+        for j in 0 .. n {
+            a[i, j] = ((i * 7 + j) % 13) * 0.1;
+            b[i, j] = ((i + j * 3) % 11) * 0.1;
+        }
+    }
+    float64 once = time();
+    matrix<float64> c = carp(a, b, n);
+    float64 sure = time() - once;
+    print("matris_dongu_ms", sure * 1000.0);
+    print("sagla", c[3, 5], c[n - 1, n - 1]);
+}

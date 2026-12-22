@@ -1,0 +1,13 @@
+// Stringler: str(), birleştirme, karşılaştırma; her adımda ayırma / bırakma.
+func main() -> void {
+    float64 once = time();
+    int64 toplam = 0;
+    for i in 0 .. 1000000 {
+        string s = "k" + str(i) + "-" + str(i % 97);
+        toplam = toplam + len(s);
+        if s == "k500000-62" { toplam = toplam + 1000000; }
+    }
+    float64 sure = time() - once;
+    print("string_ms", sure * 1000.0);
+    print("sagla", toplam);
+}

@@ -1,0 +1,25 @@
+// Listeye yazan döngü: y[i] = a * x[i] + y[i]. Veri önbelleğe sığar
+// (100K eleman), 2000 kez.
+// (Takma ad / aliasing bilgisinin etkisini gösterir.)
+func saxpy(float64 a, list<float64> x, list<float64> y) -> void {
+    for i in 0 .. len(y) {
+        y[i] = a * x[i] + y[i];
+    }
+}
+
+func main() -> void {
+    int64 n = 100000;
+    list<float64> x = [];
+    list<float64> y = [];
+    for i in 0 .. n {
+        push(x, (i % 100) * 0.01);
+        push(y, 1.0);
+    }
+    float64 once = time();
+    for k in 0 .. 2000 { saxpy(0.5, x, y); }
+    float64 sure = time() - once;
+    print("saxpy_ms", sure * 1000.0);
+    print("sagla", y[12345], y[n - 1]);
+    free(x);
+    free(y);
+}

@@ -1,0 +1,29 @@
+// Mandelbrot: saf skaler float64 hesap, bellek erişimi yok. 1000x1000, 200 tur.
+func mandel(int n, int tur) -> int64 {
+    int64 ic = 0;
+    for py in 0 .. n {
+        for px in 0 .. n {
+            float64 cx = px * 3.0 / n - 2.0;
+            float64 cy = py * 2.0 / n - 1.0;
+            float64 x = 0.0;
+            float64 y = 0.0;
+            int k = 0;
+            while k < tur && x * x + y * y <= 4.0 {
+                float64 xt = x * x - y * y + cx;
+                y = 2.0 * x * y + cy;
+                x = xt;
+                k = k + 1;
+            }
+            if k == tur { ic = ic + 1; }
+        }
+    }
+    return ic;
+}
+
+func main() -> void {
+    float64 once = time();
+    int64 r = mandel(1000, 200);
+    float64 sure = time() - once;
+    print("mandel_ms", sure * 1000.0);
+    print("sagla", r);
+}

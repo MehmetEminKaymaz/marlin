@@ -1,0 +1,10 @@
+// Yerleşik matmul (CPU, döşemeli ve çekirdeklere dağıtılmış): 1024x1024 float64.
+func main() -> void {
+    matrix<float64> a = fill(1024, 1024, 0.001);
+    matrix<float64> b = fill(1024, 1024, 0.002);
+    float64 once = time();
+    matrix<float64> c = matmul(a, b);
+    float64 sure = time() - once;
+    print("matmul_ms", sure * 1000.0);
+    print("sagla", c[5, 7]);
+}

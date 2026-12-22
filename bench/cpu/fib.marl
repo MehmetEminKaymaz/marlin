@@ -1,0 +1,13 @@
+// Özyineleme: fonksiyon çağrısı maliyeti.
+func fib(int64 n) -> int64 {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+func main() -> void {
+    float64 once = time();
+    int64 r = fib(35);
+    float64 sure = time() - once;
+    print("fib_ms", sure * 1000.0);
+    print("sagla", r);
+}

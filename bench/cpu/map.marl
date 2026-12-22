@@ -1,0 +1,17 @@
+// map<int64, int64>: 2M sayma işlemi, 100K farklı anahtar.
+func main() -> void {
+    map<int64, int64> m = [];
+    float64 once = time();
+    for i in 0 .. 2000000 {
+        int64 j = i;                      // i bir int (32 bit); çarpım taşmasın
+        int64 k = (j * 7919) % 100000;
+        if has(m, k) {
+            m[k] = m[k] + 1;
+        } else {
+            m[k] = 1;
+        }
+    }
+    float64 sure = time() - once;
+    print("map_ms", sure * 1000.0);
+    print("sagla", len(m), m[0], m[99999]);
+}
