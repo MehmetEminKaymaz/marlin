@@ -1,0 +1,17 @@
+// Küçük matrisler: 32x32 float64, 200K tur; her turda bir eleman eleman ifade
+// ve bir toplam. İşlem başına sabit maliyet (bellek ayırma, iş parçacığı
+// başlatma) burada görünür: küçük işler sıralı ve ucuz kalmalı.
+func main() -> void {
+    matrix<float64> x = fill(32, 32, 1.0);
+    matrix<float64> b = fill(32, 32, 0.25);
+    matrix<float64> c = fill(32, 32, 0.5);
+    float64 once = time();
+    float64 s = 0.0;
+    for k in 0 .. 200000 {
+        x = x * 0.5 + b;
+        s = s + sum(x * c);
+    }
+    float64 sure = time() - once;
+    print("kucuk_matris_ms", sure * 1000.0);
+    print("sagla", s, x[3, 7]);
+}

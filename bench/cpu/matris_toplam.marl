@@ -1,0 +1,22 @@
+// Matris indirgemesi: sum(a * b + k), 2048x2048 float64 x 20. Değerler 1/8'in
+// katları ve toplamlar 2^53'ün çok altında: her toplama sırası aynı (tam)
+// sonucu verir, sağlama kesindir.
+func main() -> void {
+    int n = 2048;
+    matrix<float64> a = zeros(n, n);
+    matrix<float64> b = zeros(n, n);
+    for i in 0 .. n {
+        for j in 0 .. n {
+            a[i, j] = ((i * 7 + j) % 13) * 0.5;
+            b[i, j] = ((i + j * 3) % 11) * 0.25;
+        }
+    }
+    float64 once = time();
+    float64 t = 0.0;
+    for k in 0 .. 20 {
+        t = t + sum(a * b + k * 1.0);
+    }
+    float64 sure = time() - once;
+    print("matris_toplam_ms", sure * 1000.0);
+    print("sagla", t);
+}

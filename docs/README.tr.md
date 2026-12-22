@@ -1194,7 +1194,10 @@ Küçük `@GPU` çağrıların sabit bir maliyeti vardır (GPU'ya ve geri kopyal
 | `elek` | Tamsayı listesi, iç içe döngüler, sınır denetimi |
 | `mandel` | Saf skaler `float64` hesap |
 | `matris_dongu` | Elle yazılmış matris çarpımı: iki boyutlu indeksleme |
-| `eleman` | CPU'da eleman eleman matris ifadesi |
+| `eleman` | CPU'da eleman eleman matris ifadesi, sonuç aynı değişkene (`x = x * 0.5 + b`; C tarafı: sıralı, yerinde) |
+| `matris_ifade` | Eleman eleman ifadeler, sonuç başka bir değişkene (C tarafı: OpenMP) |
+| `matris_toplam` | `sum(a * b + k)`: matris indirgemesi (C tarafı: OpenMP `parallel for simd reduction`) |
+| `kucuk_matris` | 32x32 matrislerde ifade ve `sum`: işlem başına sabit maliyet (C tarafı: sıralı) |
 | `matmul` | Yerleşik `matmul` (C tarafı: OpenMP ile basit çarpım) |
 | `paralel` | `parallel for` (C tarafı: OpenMP) |
 | `sirala` | Hızlı sıralama: liste parametresi, takas |
