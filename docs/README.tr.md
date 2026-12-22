@@ -305,6 +305,7 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `map_arama.marl` | Birleşen map aramaları: arada ekleme, silme ya da tabloyu değiştiren fonksiyon çağrısı varsa arama yeniden yapılır; hiç kullanılmamış tablo, string anahtar, satır kayması, büyüyen tablo |
 | `string_sayac_paralel.marl` | Atomik olmayan sayaç: paralel döngüden (ve sıralı koddan da) çağrılan fonksiyonlarda bütün çekirdekler aynı stringlerin sayacını değiştirir; sonuçlar ve sızıntı denetimi |
 | `string_ekleme.marl` | Yerinde ekleme ve sayaçsız okuma: başka yerin tuttuğu string değişmez (değişken, parametre, liste elemanı, struct kopyası), `s = s + s`, aynı deyimde eleman çıkaran çağrı, paralel döngüde okuma; sızıntı yok |
+| `nan_karsilastirma.marl` | IEEE 754 karşılaştırmaları: NaN ile `!=` true, diğerleri false (`float64` ve `float`), sonsuzluk, `a != b` ile `!(a == b)` aynı, döngü koşulunda `x != x` |
 | `fast_math.marl` | `--fast-math` ile (`// flags:`): vektörleşen indirgeme döngüsü, NaN / sonsuzluk karşılaştırmaları, `sum()`'ın `--fast-math` olmadan çıkan sonucun bitlerine eşit olması |
 | `matris_toplam_sirasi.marl` | `sum()`'ın toplama sırası: elle yazılmış bloklu toplamla bit bit aynı (tek blok, kalan elemanlar, çok blok, ifade toplamı, paralel döngü içinde); soldan sağa toplamdan farklı; tamsayı ve üç boyutlu toplam |
 | `matris_paralel.marl` | Çekirdeklere bölünen büyük matris işlemleri: parça katı olmayan eleman sayısı, yeni matris ve yerinde atama, `fill`, üç boyutlu tamsayı matris, sıralı kalan transpose, paralel döngüden (çağrıyla ve doğrudan) matris işlemi |
@@ -1262,6 +1263,7 @@ print("sure:", time() - once, "saniye");
 - Her programda parametresiz bir `main` olmalı; `void` ya da `int` döndürmeli.
 - Sayısal tipler birbirine kendiliğinden dönüşür (`int h = 7.5;` → 7).
 - Koşullar `bool` olmalı; `if x { }` yerine `if x != 0 { }` yazılır.
+- Ondalıklı sayı karşılaştırmaları IEEE 754'e uyar: NaN hiçbir şeye (kendisine de) eşit değildir; `x != x` yalnızca x NaN ise true'dur, NaN ile `==`, `<`, `<=`, `>`, `>=` false verir.
 - `for` döngüsünün değişkeni döngü içinde değiştirilemez; `step` pozitif olmalı.
 - Lambdalar dışarıdaki yerel değişkenleri kullanamaz; gerekeni parametre olarak ver.
 

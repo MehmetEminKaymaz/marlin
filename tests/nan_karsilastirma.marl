@@ -1,0 +1,43 @@
+// output: false true false false false false
+// output: true
+// output: false true
+// output: false true false true false true
+// output: true false
+// output: true false
+// output: 1
+// IEEE 754 karşılaştırmaları: NaN hiçbir şeye (kendisine de) eşit değildir;
+// `!=` NaN'de true, diğer karşılaştırmalar false verir. `a != b` her zaman
+// `!(a == b)` ile aynıdır.
+
+func nanMi(float64 x) -> bool {
+    return x != x;
+}
+
+func main() -> void {
+    float64 z = 0.0;
+    float64 nan = z / z;
+    print(nan == nan, nan != nan, nan < 1.0, nan <= 1.0, nan > 1.0, nan >= 1.0);
+    print(nan != 1.0);
+    print(nanMi(1.5), nanMi(nan));
+
+    // Sıradan sayılar ve sonsuzluk
+    float64 inf = 1.0 / z;
+    print(2.0 == 3.0, 2.0 != 3.0, 2.0 != 2.0, inf != 1.0, inf != inf, -inf < inf);
+
+    // float (tek duyarlıklı)
+    float zf = 0.0;
+    float nanf = zf / zf;
+    print(nanf != nanf, nanf == nanf);
+
+    // != ile == hep birbirinin tersi
+    print(!(nan == nan) == (nan != nan), (nan != nan) != true);
+
+    // Döngü koşulunda
+    int say = 0;
+    float64 x = nan;
+    while x != x {
+        say = say + 1;
+        x = 0.0;
+    }
+    print(say);
+}
