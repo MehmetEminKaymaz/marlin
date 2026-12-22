@@ -1175,7 +1175,7 @@ Bilinmesi gerekenler:
 
 Küçük `@GPU` çağrıların sabit bir maliyeti vardır (GPU'ya ve geri kopyalama, bekleme): küçük işlerde CPU çok daha hızlıdır. GPU çalışma zamanı bu maliyeti düşük tutmak için çekirdek modüllerini bir kez yükler, GPU belleğini havuzda tutar (CUDA'nın akış sıralı ayırıcısı) ve akışları yeniden kullanır.
 
-**CPU ölçümleri (`bench/cpu/`):** `bash bench/cpu/olc.sh` her ölçüm programını ve aynı işi yapan C karşılığını (`*.c`, varsayılan `clang -O3`) derleyip çalıştırır; en iyi süreleri, oranı (Marlin / C; 1.00 = C ile aynı, küçük daha iyi) ve sağlama değerlerinin aynı olup olmadığını yazar. Derleyicide bir optimizasyon denerken önce ve sonra ölçmek için: `SONUC=once.txt bash bench/cpu/olc.sh`, değişiklikten sonra `KARSILASTIR=once.txt bash bench/cpu/olc.sh` (her program için hızlanmayı da yazar). Belirli programlar: `bash bench/cpu/olc.sh <derleyici> saxpy toplam`. Hedef işlemci iki tarafta aynı olmalıdır: `MARLIN_FLAGS="-O2 --cpu=native" CFLAGS="-O3 -march=native" bash bench/cpu/olc.sh`.
+**CPU ölçümleri (`bench/cpu/`):** `bash bench/cpu/olc.sh` her ölçüm programını ve aynı işi yapan C karşılığını (`*.c`, varsayılan `clang -O3`) derleyip çalıştırır; en iyi süreleri, oranı (Marlin / C; 1.00 = C ile aynı, küçük daha iyi) ve sağlama değerlerinin aynı olup olmadığını yazar. Derleyicide bir optimizasyon denerken önce ve sonra ölçmek için: `SONUC=once.txt bash bench/cpu/olc.sh`, değişiklikten sonra `KARSILASTIR=once.txt bash bench/cpu/olc.sh` (her program için hızlanmayı da yazar). Belirli programlar: `bash bench/cpu/olc.sh <derleyici> saxpy toplam`. Çalışma zamanı, derleyici Debug derlense de optimizasyonlu derlenir (aksi halde string ve map ölçümleri dağıtılan paketten çok yavaş çıkardı). Hedef işlemci iki tarafta aynı olmalıdır: `MARLIN_FLAGS="-O2 --cpu=native" CFLAGS="-O3 -march=native" bash bench/cpu/olc.sh`.
 
 | Program | Ölçtüğü |
 |---|---|
@@ -1191,6 +1191,8 @@ Küçük `@GPU` çağrıların sabit bir maliyeti vardır (GPU'ya ve geri kopyal
 | `sirala` | Hızlı sıralama: liste parametresi, takas |
 | `parcacik` | Struct listesinde alan okuma / yazma |
 | `string` | `str`, birleştirme, karşılaştırma: ayırma ve referans sayma |
+| `string_biriktir` | Döngüde string biriktirme (`s = s + parca`; C tarafı: büyüyen tampon) |
+| `paralel_string` | `parallel for` içinde paylaşılan stringleri okuma: başvuru sayacının çok çekirdekteki maliyeti |
 | `map` | `map<int64, int64>` ekleme / okuma (C tarafı: basit açık adresli tablo) |
 
 **Yerleşik fonksiyonlar:**

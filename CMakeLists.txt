@@ -286,6 +286,14 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_options(marlinrt PRIVATE -ftls-model=initial-exec -fplt)
 endif()
+# Çalışma zamanı, derlenen her programın bir parçasıdır: derleyici Debug
+# derlense de (geliştirme dizini) optimizasyonlu derlenir; aksi halde stringler,
+# map'ler ve diğer çalışma zamanı işlemleri yerel ölçümlerde (bench/cpu)
+# dağıtılan pakettekinden çok daha yavaş görünür. Hata ayıklama bilgisi kalır.
+# (MSVC'de Debug'ın /RTC1'i /O2 ile birlikte kullanılamaz; orada dokunulmaz.)
+if(NOT MSVC)
+    target_compile_options(marlinrt PRIVATE $<$<CONFIG:Debug>:-O2>)
+endif()
 # macOS: sürücülerin (MoltenVK) Objective-C istisnalarını yakalayan küçük parça.
 if(APPLE)
     enable_language(OBJC)

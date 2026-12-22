@@ -1,0 +1,13 @@
+// Döngüde string biriktirme: s = s + parca. Her birleştirme yeni bir string
+// ayırıp eskisini kopyalarsa iş, uzunluğun karesiyle büyür. 100K parça.
+func main() -> void {
+    float64 once = time();
+    string s = "";
+    for i in 0 .. 100000 {
+        s = s + str(i % 10);
+        if i % 1000 == 999 { s = s + ","; }
+    }
+    float64 sure = time() - once;
+    print("string_biriktir_ms", sure * 1000.0);
+    print("sagla", len(s), s[0], s[len(s) - 1]);
+}
