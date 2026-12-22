@@ -1,0 +1,83 @@
+// output: 1000000 1 499999500000
+// output: 300000 0.5 22499925000.0
+// output: 100000 true false 50000
+// output: 70000 a z
+// output: 5000 x4999 23890
+// output: 3000 2999 5998
+// output: 1000200 999999 499999519900
+// Listenin büyümesi: push dolu listeyi iki katına çıkarır. Tamsayı/ondalık/
+// bool/char listeleri C'nin realloc'u ile (bkz. LLVMBackend/ListRealloc.h),
+// diğerleri (string, struct) ayır-kopyala-bırak ile büyür. Her iki
+// yolda eski elemanlar korunmalı; büyük listeler realloc'un mmap'li
+// (kopyasız) yolundan geçer. Bellek valgrind'de temiz olmalı.
+
+struct Nokta {
+    int64 x;
+    int64 y;
+}
+
+struct Kume {
+    list<int64> sayilar;
+}
+
+func doldur(list<int64> l, int64 n) -> void {
+    for i in 0 .. n { push(l, i); }
+}
+
+func main() -> void {
+    // int64: 1M eleman (8 MB'a kadar büyür)
+    list<int64> a = [1];
+    a[0] = 0;
+    pop(a);
+    for i in 0 .. 1000000 { int64 k = i; push(a, k); }
+    int64 t = 0;
+    for x in a { t = t + x; }
+    print(len(a), a[1], t);
+
+    // float64
+    list<float64> f = [];
+    for i in 0 .. 300000 { push(f, i * 0.5); }
+    float64 ft = 0.0;
+    for x in f { ft = ft + x; }
+    print(len(f), f[1], ft);
+
+    // bool (1 baytlık eleman)
+    list<bool> b = [];
+    for i in 0 .. 100000 { push(b, i % 2 == 0); }
+    int64 dogru = 0;
+    for x in b { if x { dogru = dogru + 1; } }
+    print(len(b), b[0], b[99999], dogru);
+
+    // char
+    list<char> c = [];
+    for i in 0 .. 70000 { if i == 69999 { push(c, 'z'); } else { push(c, 'a'); } }
+    print(len(c), c[0], c[69999]);
+
+    // string (ayır-kopyala-bırak yolu)
+    list<string> s = [];
+    for i in 0 .. 5000 { push(s, "x" + str(i)); }
+    int64 uzunluk = 0;
+    for x in s { uzunluk = uzunluk + len(x); }
+    print(len(s), s[4999], uzunluk);
+
+    // struct
+    list<Nokta> p = [];
+    for i in 0 .. 3000 { int64 k = i; push(p, Nokta(k, k * 2)); }
+    print(len(p), p[2999].x, p[2999].y);
+
+    // struct alanındaki liste: büyüyen veri alan üzerinden görülmeli.
+    Kume k = Kume([]);
+    doldur(k.sayilar, 1000000);
+    doldur(k.sayilar, 200);
+    int64 kt = 0;
+    for x in k.sayilar { kt = kt + x; }
+    print(len(k.sayilar), k.sayilar[999999], kt);
+
+    free(a);
+    free(f);
+    free(b);
+    free(c);
+    free(s);
+    free(p);
+    free(k.sayilar);
+}

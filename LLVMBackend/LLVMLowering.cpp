@@ -5,9 +5,11 @@
 #include "../runtime/gpu_package.h"
 #include "NestedParallel.h"
 #include "ParallelMatmul.h"
+#include "ListRealloc.h"
 #include "ParallelElementwise.h"
 #include "ReproducibleSum.h"
 #include "RuntimeInline.h"
+#include "VectorToLLVM.h"
 
 #include "llvm/IR/IRBuilder.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
@@ -400,9 +402,11 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     pm.addPass(mlir::createLowerAffinePass());
 
     // 0) Listelerin kullandığı üst seviye memref işlemleri daha basit olanlara
-    //    açılır: realloc → "yeni yer ayır, kopyala, eskiyi bırak"; görünüm
+    //    açılır: listelerin realloc'u → C'nin realloc'u (bkz. ListRealloc.h),
+    //    kalanlar → "yeni yer ayır, kopyala, eskiyi bırak"; görünüm
     //    değiştiren işlemler → açık adres hesabı. Realloc açılımı scf.if
     //    ürettiği için scf dönüşümünden önce gelmelidir.
+    pm.addPass(createListReallocPass());
     pm.addPass(mlir::memref::createExpandReallocPass());
     pm.addPass(mlir::memref::createExpandStridedMetadataPass());
     // Adres hesabı affine ifadeler olarak üretilir; onlar da açılır.
@@ -456,7 +460,10 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     // 4) Kalan dialect'ler → llvm dialect'i.
     //    Vektör işlemleri (CPU'daki matris çarpımı çekirdeği) memref'lerden
     //    önce çevrilmeli: vektör yükleme/yazma memref'in adres bilgisini okur.
-    pm.addPass(mlir::createConvertVectorToLLVMPass());
+    //    Upstream convert-vector-to-llvm yerine, özdeş blokları birleştirmeyen
+    //    kopyası kullanılır (yerel değişkenler yazmaca alınabilsin diye; bkz.
+    //    VectorToLLVM.h).
+    pm.addPass(createVectorToLLVMPass());
     pm.addPass(mlir::createFinalizeMemRefToLLVMConversionPass()); // memref → ptr + GEP
     pm.addPass(mlir::createArithToLLVMConversionPass());
     pm.addPass(mlir::createConvertFuncToLLVMPass());

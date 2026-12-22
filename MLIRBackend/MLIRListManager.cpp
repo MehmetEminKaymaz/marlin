@@ -73,7 +73,15 @@ Value MLIRListManager::create(mlir::Type elementType, llvm::ArrayRef<Value> elem
     const int64_t capacity =
         std::max<int64_t>(kMinCapacity, static_cast<int64_t>(llvm::PowerOf2Ceil(count)));
 
-    Value cell = b.create<memref::AllocOp>(loc, cellType);
+    // Hücrenin hizalaması açıkça 1 verilir. Verilmezse MLIR, eleman tipi
+    // skaler olmadığı için (memref tanımlayıcısı, 40 bayt) hizalamayı 40 alır
+    // ve adresi elle hizalar: malloc(80), ardından ptrtoint / urem / inttoptr.
+    // inttoptr ile üretilen adresin nereden geldiğini LLVM izleyemez; hücre
+    // "her şeyi gösterebilir" sayılır ve `push` döngüsünde hücreye her turda
+    // yazılan uzunluk döngü dışına çıkarılamaz. Hizalama 1 iken bu ifadeler
+    // inttoptr(ptrtoint(p)) olur ve LLVM onu p'ye katlar; malloc'un döndürdüğü
+    // adres zaten 16 bayt hizalıdır.
+    Value cell = b.create<memref::AllocOp>(loc, cellType, b.getI64IntegerAttr(1));
     Value capacityValue = b.create<arith::ConstantIndexOp>(loc, capacity);
     Value buffer = b.create<memref::AllocOp>(loc, dataType, ValueRange(capacityValue));
     Value data = resized(buffer, b.create<arith::ConstantIndexOp>(loc, count), loc);
@@ -115,14 +123,20 @@ void MLIRListManager::push(Value list, Value value, Location loc) {
     Value data = loadData(list, loc);
     Value length = b.create<memref::DimOp>(loc, data, 0);
 
-    Value zero = b.create<arith::ConstantIndexOp>(loc, 0);
     Value one = b.create<arith::ConstantIndexOp>(loc, 1);
     Value minCapacity = b.create<arith::ConstantIndexOp>(loc, kMinCapacity);
 
-    // Dolu mu?  uzunluk >= 4  ve  uzunluk ikinin kuvveti  (n & (n-1) == 0)
+    // Dolu mu?  uzunluk >= 4  ve  uzunluk ikinin kuvveti.
+    // İkinin kuvveti denetimi (n ^ (n-1)) > n-1 biçiminde yazılır: n ^ (n-1)
+    // n'nin en düşük bitinin iki katı eksi birdir; bu yalnızca en düşük bit
+    // n'nin kendisiyken n-1'i aşar (n = 0'da da yanlış verir). Olağan biçim
+    // (n & (n-1)) == 0, LLVM'de ctpop(n) < 2'ye çevrilir; popcnt komutu
+    // olmayan genel x86-64 hedefinde de koşul dallara bölününce ~20 komutluk
+    // yazılımsal bit sayımına açılır ve her push'ta çalışır.
     Value lengthMinusOne = b.create<arith::SubIOp>(loc, length, one);
-    Value lowBits = b.create<arith::AndIOp>(loc, length, lengthMinusOne);
-    Value isPowerOfTwo = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, lowBits, zero);
+    Value spread = b.create<arith::XOrIOp>(loc, length, lengthMinusOne);
+    Value isPowerOfTwo =
+        b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ugt, spread, lengthMinusOne);
     Value atLeastMin = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::uge, length, minCapacity);
     Value isFull = b.create<arith::AndIOp>(loc, isPowerOfTwo, atLeastMin);
 

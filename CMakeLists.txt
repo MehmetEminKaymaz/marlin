@@ -173,6 +173,10 @@ set(PROJECT_SOURCES
         LLVMBackend/ParallelMatmul.h
         LLVMBackend/ParallelElementwise.cpp
         LLVMBackend/ParallelElementwise.h
+        LLVMBackend/ListRealloc.cpp
+        LLVMBackend/ListRealloc.h
+        LLVMBackend/VectorToLLVM.cpp
+        LLVMBackend/VectorToLLVM.h
         LLVMBackend/ReproducibleSum.cpp
         LLVMBackend/ReproducibleSum.h
         LLVMBackend/RuntimeInline.cpp
@@ -236,6 +240,7 @@ add_executable(marlin
 set(MARLIN_NO_RTTI "$<IF:$<CXX_COMPILER_ID:MSVC>,/GR-,-fno-rtti>")
 set_source_files_properties(LLVMBackend/GpuOffload.cpp LLVMBackend/ParallelMatmul.cpp
         LLVMBackend/ParallelElementwise.cpp LLVMBackend/ReproducibleSum.cpp
+        LLVMBackend/ListRealloc.cpp LLVMBackend/VectorToLLVM.cpp
         LLVMBackend/NestedParallel.cpp LLVMBackend/GpuSpirv.cpp
         LLVMBackend/NativeCodegen.cpp PROPERTIES COMPILE_OPTIONS "${MARLIN_NO_RTTI}")
 # Dil sunucusu da MLIR'in LSP kütüphanesinin sınıflarını (llvm::ErrorInfo ...)

@@ -249,6 +249,7 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `hatalar.marl` | Derleyicinin yakalaması gereken hatalar |
 | `hatalar_yerlesik.marl` | `print` ve matematik fonksiyonlarının hatalı kullanımı |
 | `listeler.marl` | `list<T>`: `push`, `pop`, `len`, başvuru davranışı, büyüme |
+| `liste_buyume.marl` | Büyük listelerin büyümesi: tamsayı/ondalık/bool/char (`realloc` yolu), string ve struct (ayır-kopyala yolu), struct alanındaki liste |
 | `liste_sinir_disi.marl` | Sınır dışı liste indeksinde programın mesajla durması |
 | `liste_bos_pop.marl` | Boş listeden `pop` yapılınca programın mesajla durması |
 | `hatalar_liste.marl` | Listelerin hatalı kullanımı |
@@ -522,6 +523,8 @@ cmake-build-debug/marlin deneme.marl --emit=llvm-ir -O2 -o o2.ll
 | Matrise yerinde atama | `MLIRGeneratorMatrix.cpp` (`emitMatrixElementwiseInto`), `MLIRMatrixManager::elementwiseInto` | `x = x * 0.5 + b` ya da `y = x * 2` (x, y bu fonksiyonun matris değişkeni): sonuç yeni matrise değil değişkenin kendi belleğine yazılır; şekil değiştiyse yeni bellek ayrılır. Büyük matrislerde her deyimde ayrılan belleğin sayfa hataları kalkar |
 | Paralel eleman eleman işlemler | `LLVMBackend/ParallelElementwise.cpp` | Eleman eleman ifadeler, kopya ve `fill` matris tek boyutlu görülerek tek döngü olur; 2^20 elemandan (1024x1024) büyük matrislerde 64K'lık parçalar çekirdeklere dağıtılır. Küçük matrisler sıralı kalır (görev açmak onlarca mikrosaniye sürer). Büyük matrislerde iş bellek hızıyla sınırlıdır: kazanç makinenin bellek bant genişliğine bağlıdır |
 | Tekrarlanabilir paralel `sum` | `LLVMBackend/ReproducibleSum.cpp` | Matris toplamı 4096'lık bloklara bölünür, bloklar çekirdeklere dağıtılır; blok içinde 8 kanallı vektörle toplanır. Toplama sırası sabittir (bkz. matrisler bölümü, "`sum` her zaman aynı sonucu verir"): sonuç iş parçacığı sayısından ve işlemciden bağımsız, her çalıştırmada aynıdır |
+| Liste büyütme | `MLIRListManager::push`, `LLVMBackend/ListRealloc.cpp` | Dolu liste iki katına C'nin `realloc`'u ile büyür: blok çoğu zaman yerinde büyür, büyük bloklar kopyalanmadan taşınır (MLIR'in açılımı her seferinde ayır-kopyala-bırak yapardı). Doluluk denetimi `(n ^ (n-1)) > n-1` biçimindedir; `(n & (n-1)) == 0` LLVM'de bit sayımına çevrilir ve popcnt'siz genel x86-64'te her `push`'ta ~20 komut olurdu. Liste hücresi hizalanmış adres hesabı (inttoptr) olmadan ayrılır; LLVM hücrenin nereden geldiğini görür ve döngüdeki `push`'un uzunluk yazmasını döngü dışına alabilir |
+| Blok birleştirmeyen vector → llvm | `LLVMBackend/VectorToLLVM.cpp` | MLIR'in pass'inin aynısı, yalnızca "özdeş blokları birleştir" kapalı. Birleştirme `if c { lo = i } else { hi = j }` dallarını seçilmiş adrese yazan tek bloğa indiriyor, LLVM de bu değişkenleri yazmaca alamıyordu |
 | `--fast-math` (isteğe bağlı) | `LLVMLowering.cpp` (`relaxFloatingPoint`) | Kullanıcının ondalıklı işlemlerine `reassoc`, `contract`, `nsz`, `arcp`, `afn` bayrakları (NaN / sonsuzluk bayrakları hariç): indirgeme döngüleri vektörleşir. Bayraklar indirme pass'lerinden önce konur; `sum()`'ın sonradan üretilen toplamaları bayraksız kalır, sırası değişmez |
 | `--cpu` | `NativeCodegen.cpp` | Varsayılan taşınabilir; `native` / `x86-64-v3` daha geniş vektör komutları |
 
