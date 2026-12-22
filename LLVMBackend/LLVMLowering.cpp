@@ -6,6 +6,7 @@
 #include "NestedParallel.h"
 #include "ParallelMatmul.h"
 #include "ParallelElementwise.h"
+#include "ReproducibleSum.h"
 #include "RuntimeInline.h"
 
 #include "llvm/IR/IRBuilder.h"
@@ -324,10 +325,12 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     //    Matris çarpımı döşemeli, vektörlü bir paralel döngüye açılır ve
     //    aşağıda (C) çekirdeklere dağıtılır (bkz. ParallelMatmul.h). Eleman
     //    eleman işlemler ve fill de parçalı paralel döngü olur (bkz.
-    //    ParallelElementwise.h); kalanlar (transpose, sum ...) sıralı scf.for
-    //    döngüleri olur.
+    //    ParallelElementwise.h). sum() sabit sıralı, bloklu bir toplama
+    //    açılır; bloklar da paralel hesaplanır (bkz. ReproducibleSum.h).
+    //    Kalanlar (transpose ...) sıralı scf.for döngüleri olur.
     pm.addPass(createParallelMatmulPass());
     pm.addPass(createParallelElementwisePass());
+    pm.addPass(createReproducibleSumPass());
     pm.addPass(mlir::createConvertLinalgToLoopsPass());
 
     // G2
