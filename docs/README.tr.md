@@ -1255,7 +1255,7 @@ matrix<float64> c = matmul(a, b);
 print("sure:", time() - once, "saniye");
 ```
 
-`matmul` CPU'da işlemcinin çekirdeklerine dağıtılır (`parallel for` ile aynı yoldan); diğer matris işlemleri şimdilik tek çekirdekte çalışır. `@GPU` fonksiyonda `time()` yalnızca `parallel for` dışında kullanılabilir. Bir programda GPU ilk kullanıldığında yarım saniye kadar başlatma süresi olur; GPU'daki bir işi ölçerken ilk çağrıyı değil sonrakileri ölç.
+`matmul` CPU'da işlemcinin çekirdeklerine dağıtılır (`parallel for` ile aynı yoldan). Eleman eleman işlemler ve `fill` 2^20 elemandan (1024x1024) büyük matrislerde, `sum` 4096 elemandan büyük matrislerde çekirdeklere dağıtılır; daha küçükleri tek çekirdekte çalışır. `transpose` tek çekirdekte çalışır. `@GPU` fonksiyonda `time()` yalnızca `parallel for` dışında kullanılabilir. Bir programda GPU ilk kullanıldığında yarım saniye kadar başlatma süresi olur; GPU'daki bir işi ölçerken ilk çağrıyı değil sonrakileri ölç.
 
 **Bilinmesi gereken kurallar:**
 
