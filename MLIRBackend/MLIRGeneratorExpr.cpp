@@ -21,7 +21,7 @@ void MLIRGenerator::visit(IntegerLiteral* node) {
     mlir::Type type = typeManager.convert(node->type);
     if (auto floatType = mlir::dyn_cast<mlir::FloatType>(type))
         lastValue = arithManager.buildFloatConstant(
-            static_cast<double>(node->value), floatType, locOf(node));
+            static_cast<double>(node->magnitude()), floatType, locOf(node));
     else
         lastValue = arithManager.buildIntConstant(node->value, type, locOf(node));
 }

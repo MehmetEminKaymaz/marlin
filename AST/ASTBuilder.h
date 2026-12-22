@@ -6,6 +6,7 @@
 #define ASTBUILDER_H
 #include <marlinBaseVisitor.h>
 #include "ASTNode.h"
+#include <stdexcept>
 
 
 class ASTBuilder : public marlinBaseVisitor {
@@ -294,7 +295,16 @@ virtual std::any visitForCollectionStatement(marlinParser::ForCollectionStatemen
 virtual std::any visitNumberExpr(marlinParser::NumberExprContext *ctx) override {
     std::string text = ctx->NUMBER()->getText();
     if (text.find('.') != std::string::npos) return static_cast<Expression*>(new FloatLiteral(std::stod(text)));
-    return static_cast<Expression*>(new IntegerLiteral(std::stoll(text)));
+    // Literal her zaman negatif olmayan bir sayıdır (eksi işareti ayrı bir
+    // işleçtir); uint64'e kadar her değer okunur: 18446744073709551615 ve
+    // -9223372036854775808 (2^63'ün eksilisi) geçerlidir.
+    auto* literal = new IntegerLiteral(0);
+    try {
+        literal->value = static_cast<int64_t>(std::stoull(text));
+    } catch (const std::out_of_range&) {
+        literal->tooLarge = true; // Sema hata verir
+    }
+    return static_cast<Expression*>(literal);
 }
 
 virtual std::any visitStringExpr(marlinParser::StringExprContext *ctx) override {

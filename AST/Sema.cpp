@@ -369,7 +369,7 @@ void Sema::retypeLiteral(Expression* e, const SemType& t) {
 
 // Tamsayı literali hedef tamsayı tipine sığıyor mu?
 bool Sema::literalFits(const Expression* e, const SemType& t) {
-    if (!t.isInt() || t.width >= 64) return true;
+    if (!t.isInt()) return true;
     bool negated = false;
     while (auto* u = dynamic_cast<const UnaryExpr*>(e)) {
         negated = !negated;
@@ -378,10 +378,11 @@ bool Sema::literalFits(const Expression* e, const SemType& t) {
     auto* lit = dynamic_cast<const IntegerLiteral*>(e);
     if (!lit) return true;
 
-    const int64_t value = lit->value;
-    if (negated) return t.isSigned && value <= (int64_t(1) << (t.width - 1));
-    const int64_t max = t.isSigned ? (int64_t(1) << (t.width - 1)) - 1
-                                   : (int64_t(1) << t.width) - 1;
+    // Karşılaştırmalar uint64'te: literal 2^64 - 1'e kadar olabilir.
+    const uint64_t value = lit->magnitude();
+    const uint64_t half = uint64_t(1) << (t.width - 1); // işaretli tipin |en küçüğü|
+    if (negated) return t.isSigned && value <= half;
+    const uint64_t max = t.isSigned ? half - 1 : (half - 1) * 2 + 1;
     return value <= max;
 }
 
@@ -762,10 +763,17 @@ void Sema::visit(Type*) {}
 // İfadeler
 // ===========================================================================
 
-// Varsayılan tip int; değer int'e sığmıyorsa int64. (Bağlam başka bir tip
-// istiyorsa coerce literalin tipini sonradan değiştirir.)
+// Varsayılan tip int; değer int'e sığmıyorsa int64, int64'e de sığmıyorsa
+// uint64. (Bağlam başka bir tip istiyorsa coerce literalin tipini sonradan
+// değiştirir.)
 void Sema::visit(IntegerLiteral* node) {
-    node->type = SemType::Int(node->value > INT32_MAX ? 64 : 32);
+    if (node->tooLarge) {
+        error(node, "sayi cok buyuk: tamsayi sabiti en fazla 18446744073709551615 (uint64) olabilir");
+        node->type = SemType::Error();
+        return;
+    }
+    if (node->exceedsInt64()) node->type = SemType::Int(64, /*isSigned=*/false);
+    else node->type = SemType::Int(node->value > INT32_MAX ? 64 : 32);
 }
 void Sema::visit(FloatLiteral* node)   { node->type = SemType::Float(64); }
 void Sema::visit(BooleanLiteral* node) { node->type = SemType::Bool(); }

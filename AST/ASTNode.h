@@ -96,8 +96,14 @@ class Program : public ASTNode {
 
 class IntegerLiteral : public Expression {
 public:
+    // Yazılan sayının bitleri. Sayı int64'e sığmıyorsa (2^63 .. 2^64 - 1)
+    // `value` negatif görünür; gerçek değeri magnitude() verir.
     int64_t value;
+    // Sayı 2^64 - 1'den büyük: Sema hata verir (value anlamsızdır).
+    bool tooLarge = false;
     explicit IntegerLiteral(int64_t v) : value(v) {}
+    uint64_t magnitude() const { return static_cast<uint64_t>(value); }
+    bool exceedsInt64() const { return value < 0; }
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
 

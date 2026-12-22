@@ -34,9 +34,8 @@ func main() -> void {
     print(yeni[0], yeni[len(yeni) - 1], yeni[6], yeni[3]);
 
     // str(): en küçük int64, negatif, sıfır, en büyük uint64.
-    int64 enKucuk = -9223372036854775807 - 1;
-    uint64 enBuyuk = 0;
-    enBuyuk = enBuyuk - 1;
+    int64 enKucuk = -9223372036854775808;
+    uint64 enBuyuk = 18446744073709551615;
     print(str(enKucuk), str(-42), str(0), str(7), str(enBuyuk));
 
     // Map: daha önce hiç kullanılmamış tablo (anahtar türü belirlenmemiş).
