@@ -171,6 +171,8 @@ set(PROJECT_SOURCES
         LLVMBackend/GpuSpirv.h
         LLVMBackend/ParallelMatmul.cpp
         LLVMBackend/ParallelMatmul.h
+        LLVMBackend/ParallelElementwise.cpp
+        LLVMBackend/ParallelElementwise.h
         LLVMBackend/RuntimeInline.cpp
         LLVMBackend/RuntimeInline.h
         LLVMBackend/NestedParallel.cpp
@@ -231,6 +233,7 @@ add_executable(marlin
 # kullanır (AST üzerinde dynamic_cast, ANTLR).
 set(MARLIN_NO_RTTI "$<IF:$<CXX_COMPILER_ID:MSVC>,/GR-,-fno-rtti>")
 set_source_files_properties(LLVMBackend/GpuOffload.cpp LLVMBackend/ParallelMatmul.cpp
+        LLVMBackend/ParallelElementwise.cpp
         LLVMBackend/NestedParallel.cpp LLVMBackend/GpuSpirv.cpp
         LLVMBackend/NativeCodegen.cpp PROPERTIES COMPILE_OPTIONS "${MARLIN_NO_RTTI}")
 # Dil sunucusu da MLIR'in LSP kütüphanesinin sınıflarını (llvm::ErrorInfo ...)

@@ -1,0 +1,54 @@
+// output: 2.0 1100001.0 555446.0
+// output: 2200000.0
+// output: 6.0 6.0
+// output: 10485760
+// output: 1099999.0
+// output: 0.0 1100000.0 2200000.0
+// output: 0.0 1100000.0
+// Büyük (2^20 elemandan fazla) matrislerde eleman eleman işlemler ve fill
+// çekirdeklere bölünür. Eleman sayısı parça büyüklüğünün katı değil; sonuçlar
+// sıralı hesapla aynı olmalı.
+
+func olcek(matrix<float64> a, int k) -> float64 {
+    matrix<float64> e = a * k;           // paralel döngüden çağrılınca sıralı
+    return sum(e);
+}
+
+func main() -> void {
+    matrix<float64> a = fill(1100, 1000, 1.0);
+    matrix<float64> b = zeros(1100, 1000);
+    for i in 0 .. 1100 {
+        for j in 0 .. 1000 { b[i, j] = i * 1000 + j; }
+    }
+    matrix<float64> c = a * 2 + b;       // yeni matris
+    print(c[0, 0], c[1099, 999], c[555, 444]);
+    c = c - b;                           // yerinde
+    print(sum(c));
+    c = c * c + c;
+    print(c[17, 3], c[1099, 999]);
+
+    // Tamsayı, üç boyut: 128 x 128 x 80 = 1310720 eleman
+    matrix<int, 3> t = fill(128, 128, 80, 3);
+    t = t * t - 1;
+    print(sum(t));
+
+    // Özdeş olmayan eşleme (transpose) sıralı kalır
+    matrix<float64> d = transpose(b);
+    print(d[999, 1099]);
+
+    // Paralel döngüden: her tur kendi matrisini hesaplar
+    list<float64> s = [0.0, 0.0, 0.0];
+    parallel for k in 0 .. 3 {
+        s[k] = olcek(a, k);
+    }
+    print(s[0], s[1], s[2]);
+
+    // Matris işlemi doğrudan paralel döngü gövdesinde
+    list<float64> u = [0.0, 0.0];
+    parallel for k in 0 .. 2 {
+        u[k] = sum(a * k);
+    }
+    print(u[0], u[1]);
+    free(s);
+    free(u);
+}

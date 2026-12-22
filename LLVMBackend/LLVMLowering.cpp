@@ -5,6 +5,7 @@
 #include "../runtime/gpu_package.h"
 #include "NestedParallel.h"
 #include "ParallelMatmul.h"
+#include "ParallelElementwise.h"
 #include "RuntimeInline.h"
 
 #include "llvm/IR/IRBuilder.h"
@@ -321,9 +322,12 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
 
     // B) CPU'daki linalg işlemleri → döngüler.
     //    Matris çarpımı döşemeli, vektörlü bir paralel döngüye açılır ve
-    //    aşağıda (C) çekirdeklere dağıtılır (bkz. ParallelMatmul.h); kalanlar (eleman eleman işlemler,
-    //    fill ...) sıralı scf.for döngüleri olur.
+    //    aşağıda (C) çekirdeklere dağıtılır (bkz. ParallelMatmul.h). Eleman
+    //    eleman işlemler ve fill de parçalı paralel döngü olur (bkz.
+    //    ParallelElementwise.h); kalanlar (transpose, sum ...) sıralı scf.for
+    //    döngüleri olur.
     pm.addPass(createParallelMatmulPass());
+    pm.addPass(createParallelElementwisePass());
     pm.addPass(mlir::createConvertLinalgToLoopsPass());
 
     // G2
