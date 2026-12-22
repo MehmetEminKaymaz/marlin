@@ -18,9 +18,12 @@ namespace marlin {
 class NativeCodegen {
     std::unique_ptr<llvm::TargetMachine> targetMachine;
     unsigned optLevel;
+    // Döngülü fonksiyonların x86-64-v3 kopyası üretilip çalışırken seçilir
+    // (bkz. CpuDispatch.h).
+    bool cpuDispatch;
 
-    NativeCodegen(std::unique_ptr<llvm::TargetMachine> tm, unsigned level)
-        : targetMachine(std::move(tm)), optLevel(level) {}
+    NativeCodegen(std::unique_ptr<llvm::TargetMachine> tm, unsigned level, bool dispatch)
+        : targetMachine(std::move(tm)), optLevel(level), cpuDispatch(dispatch) {}
 
 public:
     /// optLevel: 0..3 (-O0 .. -O3).
@@ -36,7 +39,8 @@ public:
     static std::string defaultCpu();
 
     /// Modüle hedef üçlüsünü ve veri yerleşimini, fonksiyonlara hedef
-    /// işlemciyi yazar. Diğer adımlardan önce çağrılmalı.
+    /// işlemciyi yazar; varsayılan hedefte döngülü fonksiyonları işlemciye
+    /// göre seçilen iki sürüme ayırır. Diğer adımlardan önce çağrılmalı.
     void configure(llvm::Module& module);
 
     /// LLVM'in standart hattını çalıştırır. -O0'da optimizasyon yapılmaz,

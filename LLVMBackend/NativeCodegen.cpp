@@ -1,5 +1,7 @@
 #include "NativeCodegen.h"
 
+#include "CpuDispatch.h"
+
 #include <algorithm>
 #include <cstdlib>
 
@@ -41,6 +43,11 @@ std::string NativeCodegen::defaultCpu() {
 // kullanır; program yalnızca o özelliklere sahip işlemcilerde çalışır.
 // Arada x86-64-v2 (SSE4.2), x86-64-v3 (AVX2, FMA; ~2015 sonrası) ve
 // x86-64-v4 (AVX-512) kuşakları seçilebilir.
+//
+// --cpu verilmezse x86-64'te -O2 ve üstünde döngülü fonksiyonlar iki sürüm
+// derlenir (generic ve x86-64-v3) ve program çalışırken işlemciye göre biri
+// seçilir (bkz. CpuDispatch.h): program her makinede çalışır, AVX2'li
+// işlemcide geniş vektörleri kullanır. --cpu=generic tek, generic sürüm verir.
 std::unique_ptr<NativeCodegen> NativeCodegen::create(unsigned optLevel, const std::string& cpuOption,
                                                      std::string& error) {
     llvm::InitializeNativeTarget();
@@ -82,7 +89,9 @@ std::unique_ptr<NativeCodegen> NativeCodegen::create(unsigned optLevel, const st
         error = "hedef makine olusturulamadi: " + triple;
         return nullptr;
     }
-    return std::unique_ptr<NativeCodegen>(new NativeCodegen(std::move(machine), optLevel));
+    const bool dispatch = cpuOption.empty() && optLevel >= 2 &&
+                          llvm::Triple(triple).getArch() == llvm::Triple::x86_64;
+    return std::unique_ptr<NativeCodegen>(new NativeCodegen(std::move(machine), optLevel, dispatch));
 }
 
 void NativeCodegen::configure(llvm::Module& module) {
@@ -97,6 +106,7 @@ void NativeCodegen::configure(llvm::Module& module) {
         function.addFnAttr("target-cpu", cpu);
         if (!features.empty()) function.addFnAttr("target-features", features);
     }
+    if (cpuDispatch) dispatchOnCpu(module);
 }
 
 // -O0'da da LLVM'in "O0 hattı" çalıştırılır: optimizasyon yapmaz, ama paralel

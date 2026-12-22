@@ -177,6 +177,8 @@ set(PROJECT_SOURCES
         LLVMBackend/ListRealloc.h
         LLVMBackend/VectorToLLVM.cpp
         LLVMBackend/VectorToLLVM.h
+        LLVMBackend/CpuDispatch.cpp
+        LLVMBackend/CpuDispatch.h
         LLVMBackend/ReproducibleSum.cpp
         LLVMBackend/ReproducibleSum.h
         LLVMBackend/RuntimeInline.cpp
@@ -240,7 +242,7 @@ add_executable(marlin
 set(MARLIN_NO_RTTI "$<IF:$<CXX_COMPILER_ID:MSVC>,/GR-,-fno-rtti>")
 set_source_files_properties(LLVMBackend/GpuOffload.cpp LLVMBackend/ParallelMatmul.cpp
         LLVMBackend/ParallelElementwise.cpp LLVMBackend/ReproducibleSum.cpp
-        LLVMBackend/ListRealloc.cpp LLVMBackend/VectorToLLVM.cpp
+        LLVMBackend/ListRealloc.cpp LLVMBackend/VectorToLLVM.cpp LLVMBackend/CpuDispatch.cpp
         LLVMBackend/NestedParallel.cpp LLVMBackend/GpuSpirv.cpp
         LLVMBackend/NativeCodegen.cpp PROPERTIES COMPILE_OPTIONS "${MARLIN_NO_RTTI}")
 # Dil sunucusu da MLIR'in LSP kütüphanesinin sınıflarını (llvm::ErrorInfo ...)
@@ -273,6 +275,7 @@ add_library(marlinrt STATIC
         runtime/marlin_async.c
         runtime/marlin_library.c
         runtime/marlin_map.c
+        runtime/marlin_cpu.c
         runtime/marlin_gpu.c
         runtime/marlin_gpu_vulkan.c
         runtime/marlin_gpu_internal.h
