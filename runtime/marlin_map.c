@@ -30,6 +30,7 @@
 
 #include "marlin_rt.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,6 +53,16 @@ typedef struct {
     int64_t used;      // dolu + silinmiş yuvalar
     int32_t is_string; // ilk kullanımda belirlenir; -1: henüz bilinmiyor
 } Map;
+
+// Derleyici, tamsayı anahtarlı aramayı (marlin_map_find) LLVM IR olarak
+// kendisi de üretir ve bu alanlara bayt uzaklığıyla erişir (bkz.
+// LLVMBackend/RuntimeInline.cpp). Yapılar değişirse orası da değişmeli.
+_Static_assert(SLOT_EMPTY == 0 && SLOT_FULL == 1, "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(sizeof(Slot) == 32, "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(offsetof(Slot, key) == 8 && offsetof(Slot, row) == 16 && offsetof(Slot, state) == 24,
+               "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(offsetof(Map, slots) == 0 && offsetof(Map, capacity) == 8 && offsetof(Map, is_string) == 32,
+               "RuntimeInline.cpp ile uyumlu olmali");
 
 static Map* map_of(int64_t handle) {
     if (!handle) marlin_rt_panic("map baslatilmamis");

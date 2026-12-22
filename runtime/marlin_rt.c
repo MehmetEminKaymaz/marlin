@@ -14,6 +14,7 @@
 #include "platform.h"
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -216,6 +217,13 @@ typedef struct {
 
 #define STRING_LITERAL (-1)
 
+// Derleyici bu yapının alanlarına bayt uzaklığıyla erişir: literaller
+// (MLIRGeneratorExpr.cpp) ve sık çağrılan string fonksiyonlarının LLVM IR
+// karşılıkları (LLVMBackend/RuntimeInline.cpp). Değişirse onlar da değişmeli.
+_Static_assert(offsetof(MarlinString, refs) == 0, "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(offsetof(MarlinString, length) == 8, "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(offsetof(MarlinString, data) == 16, "RuntimeInline.cpp ile uyumlu olmali");
+
 static const MarlinString* str_of(int64_t handle) { return (const MarlinString*)(intptr_t)handle; }
 static int64_t str_length(int64_t handle) { return handle ? str_of(handle)->length : 0; }
 static const char* str_data(int64_t handle) { return handle ? str_of(handle)->data : ""; }
@@ -298,12 +306,18 @@ void marlin_str_retain(int64_t s) {
     __atomic_add_fetch(&((MarlinString*)(intptr_t)s)->refs, 1, __ATOMIC_RELAXED);
 }
 
+// Sayacı sıfıra inmiş stringin belleği. (Derleyicinin ürettiği
+// marlin_str_release karşılığı da bunu çağırır; bkz. RuntimeInline.cpp.)
+void marlin_str_free(int64_t s) {
+    if (string_check_enabled()) __atomic_sub_fetch(&live_strings, 1, __ATOMIC_RELAXED);
+    free((void*)(intptr_t)s);
+}
+
 // Stringi tutan yerlerden biri onu bıraktı; kimse kalmadıysa bellek geri verilir.
 void marlin_str_release(int64_t s) {
     if (!s || str_of(s)->refs == STRING_LITERAL) return;
     if (__atomic_sub_fetch(&((MarlinString*)(intptr_t)s)->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
-    if (string_check_enabled()) __atomic_sub_fetch(&live_strings, 1, __ATOMIC_RELAXED);
-    free((void*)(intptr_t)s);
+    marlin_str_free(s);
 }
 
 // a + b
@@ -334,18 +348,27 @@ int32_t marlin_str_at(int64_t s, int64_t index, int32_t line) {
     return (unsigned char)str_data(s)[index];
 }
 
-// str(x): değerin print ile yazılan hali
-int64_t marlin_str_from_i64(int64_t value) {
-    char buffer[32];
-    snprintf(buffer, sizeof buffer, "%lld", (long long)value);
-    return str_from_text(buffer);
+// str(x): değerin print ile yazılan hali. Tamsayılar elle yazılır:
+// snprintf her çağrıda biçim metnini çözümler ve yerel ayarlara bakar; kısa
+// bir sayı için asıl işten birkaç kat uzun sürer.
+static int64_t str_from_digits(uint64_t magnitude, int negative) {
+    char buffer[24];
+    char* const end = buffer + sizeof buffer;
+    char* p = end;
+    do {
+        *--p = (char)('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (negative) *--p = '-';
+    return str_from_bytes(p, (int64_t)(end - p));
 }
 
-int64_t marlin_str_from_u64(uint64_t value) {
-    char buffer[32];
-    snprintf(buffer, sizeof buffer, "%llu", (unsigned long long)value);
-    return str_from_text(buffer);
+int64_t marlin_str_from_i64(int64_t value) {
+    // (0 - x işaretsiz hesaplanır: en küçük int64'ün mutlak değeri de doğru çıkar.)
+    return value < 0 ? str_from_digits(0 - (uint64_t)value, 1) : str_from_digits((uint64_t)value, 0);
 }
+
+int64_t marlin_str_from_u64(uint64_t value) { return str_from_digits(value, 0); }
 
 int64_t marlin_str_from_f64(double value) {
     char buffer[FLOAT_TEXT_MAX];

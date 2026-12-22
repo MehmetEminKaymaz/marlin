@@ -171,6 +171,8 @@ set(PROJECT_SOURCES
         LLVMBackend/GpuSpirv.h
         LLVMBackend/ParallelMatmul.cpp
         LLVMBackend/ParallelMatmul.h
+        LLVMBackend/RuntimeInline.cpp
+        LLVMBackend/RuntimeInline.h
         LLVMBackend/NestedParallel.cpp
         LLVMBackend/NestedParallel.h
         AST/Builtins.h

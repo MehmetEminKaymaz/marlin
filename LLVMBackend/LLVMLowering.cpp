@@ -5,6 +5,7 @@
 #include "../runtime/gpu_package.h"
 #include "NestedParallel.h"
 #include "ParallelMatmul.h"
+#include "RuntimeInline.h"
 
 #include "llvm/IR/IRBuilder.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
@@ -545,6 +546,7 @@ std::unique_ptr<llvm::Module> translateToLLVMIR(mlir::ModuleOp module,
     if (!llvmModule) return nullptr;
 
     wrapMain(*llvmModule, usesTasks);
+    inlineRuntime(*llvmModule);
     annotateForOptimization(*llvmModule);
     return llvmModule;
 }
