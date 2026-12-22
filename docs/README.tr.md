@@ -165,6 +165,7 @@ marlin [kaynak.marl] [secenekler]
 | `-o dosya` | Çıktı dosyasının adı |
 | `-O0` `-O1` `-O2` `-O3` | Optimizasyon seviyesi. Varsayılan `-O2`. `-O0` optimizasyon yapmaz (derleyicide hata ayıklarken işe yarar). |
 | `--cpu=ad` | Programın çalışacağı işlemci. Varsayılan, platformun her makinesinde çalışan koddur (x86-64'te `generic`: yalnızca SSE2; Apple silicon'da `apple-m1`). `--cpu=native` derleyicinin çalıştığı makinenin bütün özelliklerini (AVX2, AVX-512 ...) kullanır; program özellikleri eksik bir işlemcide çalışmaz. Arada `x86-64-v2` (SSE4.2), `x86-64-v3` (AVX2, FMA) ve `x86-64-v4` (AVX-512) seçilebilir; LLVM'in tanıdığı her işlemci adı (`znver4`, `apple-m2` ...) geçerlidir. |
+| `--fast-math` | Ondalıklı işlemlerin sırası ve biçimi değişebilir (birleşme, `--cpu` destekliyorsa FMA, işaretli sıfır, 1/x ile çarpma, yaklaşık matematik fonksiyonları). En büyük etkisi: `t = t + l[i]` gibi indirgeme döngüleri vektörleşir. Sonuçlar son basamaklarda değişebilir. NaN ve sonsuzluk kuralları korunur. `sum()`'ın toplama sırası değişmez (toplanan ifade, örneğin `a * 3 - 1`, FMA'lı bir işlemcide FMA ile hesaplanabilir). Varsayılan: kapalı, IEEE 754'e birebir uyulur. |
 | `--emit=...` | Derlemeyi hangi aşamada durduracağını seçer (aşağıya bak) |
 | `-I dizin` | `import` edilen modüllerin aranacağı ek dizin (birden çok kez verilebilir) |
 | `--print-ast` | Programın ağaç yapısını (AST) ekrana yazar |
@@ -304,6 +305,7 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `map_arama.marl` | Birleşen map aramaları: arada ekleme, silme ya da tabloyu değiştiren fonksiyon çağrısı varsa arama yeniden yapılır; hiç kullanılmamış tablo, string anahtar, satır kayması, büyüyen tablo |
 | `string_sayac_paralel.marl` | Atomik olmayan sayaç: paralel döngüden (ve sıralı koddan da) çağrılan fonksiyonlarda bütün çekirdekler aynı stringlerin sayacını değiştirir; sonuçlar ve sızıntı denetimi |
 | `string_ekleme.marl` | Yerinde ekleme ve sayaçsız okuma: başka yerin tuttuğu string değişmez (değişken, parametre, liste elemanı, struct kopyası), `s = s + s`, aynı deyimde eleman çıkaran çağrı, paralel döngüde okuma; sızıntı yok |
+| `fast_math.marl` | `--fast-math` ile (`// flags:`): vektörleşen indirgeme döngüsü, NaN / sonsuzluk karşılaştırmaları, `sum()`'ın `--fast-math` olmadan çıkan sonucun bitlerine eşit olması |
 | `matris_toplam_sirasi.marl` | `sum()`'ın toplama sırası: elle yazılmış bloklu toplamla bit bit aynı (tek blok, kalan elemanlar, çok blok, ifade toplamı, paralel döngü içinde); soldan sağa toplamdan farklı; tamsayı ve üç boyutlu toplam |
 | `matris_paralel.marl` | Çekirdeklere bölünen büyük matris işlemleri: parça katı olmayan eleman sayısı, yeni matris ve yerinde atama, `fill`, üç boyutlu tamsayı matris, sıralı kalan transpose, paralel döngüden (çağrıyla ve doğrudan) matris işlemi |
 | `matris_yerinde.marl`, `matris_yerinde_boyut.marl` | Matrise yerinde atama: değişken kendi girdisi (`x = x * 0.5 + b`), değişkenin kendi elemanı skaler olarak, transpose / matmul girdisi, değer semantiği (kopya etkilenmez), şekli değişen hedef, parametrenin kopyası, farklı eleman tipi, döngü gövdesindeki ve üç boyutlu matris; boyut uyuşmazlığında hesaplamadan önce hata |
@@ -398,6 +400,18 @@ func main() -> void {
 ```
 
 Kendi programında aynı denetimi `MARLIN_STRING_CHECK=1 ./program` ile yapabilirsin: sızıntı varsa program biterken sayısını hata çıktısına yazar.
+
+### Derleyici seçeneğiyle çalışan test
+
+Test belirli bir derleyici seçeneğiyle derlenmeliyse (`--fast-math` gibi) `// flags:` satırına yaz; seçenek `-O0` ve `-O2` derlemelerinin ikisine de eklenir:
+
+```
+// flags: --fast-math
+// output: 6.0
+func main() -> void {
+    print(1.5 + 4.5);
+}
+```
 
 ### HTTP sunucusu testi
 
@@ -506,6 +520,7 @@ cmake-build-debug/marlin deneme.marl --emit=llvm-ir -O2 -o o2.ll
 | Matrise yerinde atama | `MLIRGeneratorMatrix.cpp` (`emitMatrixElementwiseInto`), `MLIRMatrixManager::elementwiseInto` | `x = x * 0.5 + b` ya da `y = x * 2` (x, y bu fonksiyonun matris değişkeni): sonuç yeni matrise değil değişkenin kendi belleğine yazılır; şekil değiştiyse yeni bellek ayrılır. Büyük matrislerde her deyimde ayrılan belleğin sayfa hataları kalkar |
 | Paralel eleman eleman işlemler | `LLVMBackend/ParallelElementwise.cpp` | Eleman eleman ifadeler, kopya ve `fill` matris tek boyutlu görülerek tek döngü olur; 2^20 elemandan (1024x1024) büyük matrislerde 64K'lık parçalar çekirdeklere dağıtılır. Küçük matrisler sıralı kalır (görev açmak onlarca mikrosaniye sürer). Büyük matrislerde iş bellek hızıyla sınırlıdır: kazanç makinenin bellek bant genişliğine bağlıdır |
 | Tekrarlanabilir paralel `sum` | `LLVMBackend/ReproducibleSum.cpp` | Matris toplamı 4096'lık bloklara bölünür, bloklar çekirdeklere dağıtılır; blok içinde 8 kanallı vektörle toplanır. Toplama sırası sabittir (bkz. matrisler bölümü, "`sum` her zaman aynı sonucu verir"): sonuç iş parçacığı sayısından ve işlemciden bağımsız, her çalıştırmada aynıdır |
+| `--fast-math` (isteğe bağlı) | `LLVMLowering.cpp` (`relaxFloatingPoint`) | Kullanıcının ondalıklı işlemlerine `reassoc`, `contract`, `nsz`, `arcp`, `afn` bayrakları (NaN / sonsuzluk bayrakları hariç): indirgeme döngüleri vektörleşir. Bayraklar indirme pass'lerinden önce konur; `sum()`'ın sonradan üretilen toplamaları bayraksız kalır, sırası değişmez |
 | `--cpu` | `NativeCodegen.cpp` | Varsayılan taşınabilir; `native` / `x86-64-v3` daha geniş vektör komutları |
 
 Bir döngünün sürümlenip sürümlenmediği `--emit=mlir` çıktısında görünür: sürümlenen döngü `scf.if` ile iki kez üretilir, ilk kopyasında `marlin_panic_index` çağrısı yoktur. Sürümlemeyi engelleyen şeyler (gövdede `push` / `pop` / `free` / `remove`, iç içe döngü, `break` / `return`, dolaylı çağrı, listeyi değiştiren bir fonksiyonun çağrılması ...) `SemaVersion.cpp`'nin başında yazılıdır.
@@ -1192,7 +1207,7 @@ Bilinmesi gerekenler:
 
 Küçük `@GPU` çağrıların sabit bir maliyeti vardır (GPU'ya ve geri kopyalama, bekleme): küçük işlerde CPU çok daha hızlıdır. GPU çalışma zamanı bu maliyeti düşük tutmak için çekirdek modüllerini bir kez yükler, GPU belleğini havuzda tutar (CUDA'nın akış sıralı ayırıcısı) ve akışları yeniden kullanır.
 
-**CPU ölçümleri (`bench/cpu/`):** `bash bench/cpu/olc.sh` her ölçüm programını ve aynı işi yapan C karşılığını (`*.c`, varsayılan `clang -O3`) derleyip çalıştırır; en iyi süreleri, oranı (Marlin / C; 1.00 = C ile aynı, küçük daha iyi) ve sağlama değerlerinin aynı olup olmadığını yazar. Derleyicide bir optimizasyon denerken önce ve sonra ölçmek için: `SONUC=once.txt bash bench/cpu/olc.sh`, değişiklikten sonra `KARSILASTIR=once.txt bash bench/cpu/olc.sh` (her program için hızlanmayı da yazar). Belirli programlar: `bash bench/cpu/olc.sh <derleyici> saxpy toplam`. Çalışma zamanı, derleyici Debug derlense de optimizasyonlu derlenir (aksi halde string ve map ölçümleri dağıtılan paketten çok yavaş çıkardı). Hedef işlemci iki tarafta aynı olmalıdır: `MARLIN_FLAGS="-O2 --cpu=native" CFLAGS="-O3 -march=native" bash bench/cpu/olc.sh`.
+**CPU ölçümleri (`bench/cpu/`):** `bash bench/cpu/olc.sh` her ölçüm programını ve aynı işi yapan C karşılığını (`*.c`, varsayılan `clang -O3`) derleyip çalıştırır; en iyi süreleri, oranı (Marlin / C; 1.00 = C ile aynı, küçük daha iyi) ve sağlama değerlerinin aynı olup olmadığını yazar. Derleyicide bir optimizasyon denerken önce ve sonra ölçmek için: `SONUC=once.txt bash bench/cpu/olc.sh`, değişiklikten sonra `KARSILASTIR=once.txt bash bench/cpu/olc.sh` (her program için hızlanmayı da yazar). Belirli programlar: `bash bench/cpu/olc.sh <derleyici> saxpy toplam`. Çalışma zamanı, derleyici Debug derlense de optimizasyonlu derlenir (aksi halde string ve map ölçümleri dağıtılan paketten çok yavaş çıkardı). Hedef işlemci iki tarafta aynı olmalıdır: `MARLIN_FLAGS="-O2 --cpu=native" CFLAGS="-O3 -march=native" bash bench/cpu/olc.sh`. `--fast-math` ile ölçerken C tarafına karşılığı verilir: `MARLIN_FLAGS="-O2 --fast-math" CFLAGS="-O3 -fassociative-math -fno-signed-zeros -fno-trapping-math -freciprocal-math -ffp-contract=fast" bash bench/cpu/olc.sh`.
 
 | Program | Ölçtüğü |
 |---|---|

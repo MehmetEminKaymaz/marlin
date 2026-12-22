@@ -13,6 +13,7 @@
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/AsyncToLLVM/AsyncToLLVM.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Async/Passes.h"
 #include "mlir/Conversion/ComplexToLLVM/ComplexToLLVM.h"
@@ -293,6 +294,22 @@ static void tagMemoryAccesses(mlir::ModuleOp module) {
             }
         });
     }
+}
+
+// Kullanıcının yazdığı her ondalıklı işleme (arith ve math dialect'leri)
+// bayraklar eklenir; LLVM'e indirilirken aynı adlı LLVM bayraklarına dönüşürler.
+// En önemli etkisi `reassoc`: `t = t + l[i]` gibi bir indirgeme döngüsü,
+// toplama sırası değişebildiği için vektörleşir. `nnan` / `ninf` eklenmez:
+// NaN ve sonsuzlukla ilgili denetimler (x != x ...) olduğu gibi çalışır.
+void relaxFloatingPoint(mlir::ModuleOp module) {
+    using mlir::arith::FastMathFlags;
+    const FastMathFlags relaxed = FastMathFlags::reassoc | FastMathFlags::contract |
+                                  FastMathFlags::nsz | FastMathFlags::arcp | FastMathFlags::afn;
+    module.walk([&](mlir::arith::ArithFastMathInterface op) {
+        FastMathFlags flags = op.getFastMathFlagsAttr().getValue() | relaxed;
+        op->setAttr(op.getFastMathAttrName(),
+                    mlir::arith::FastMathFlagsAttr::get(module.getContext(), flags));
+    });
 }
 
 bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool stopAfterGpuSplit) {

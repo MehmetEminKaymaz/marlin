@@ -15,6 +15,8 @@
 #   // leaks: 0       -> program biterken bırakılmamış string kalmamalı.
 #                        (Stringlerin belleği kendiliğinden bırakılır; listeler
 #                        elle bırakıldığı için test listelerini free etmelidir.)
+#   // flags: secenek -> derleyiciye her yapılandırmada ayrıca verilecek seçenekler
+#                        (ör. "// flags: --fast-math").
 #
 # HTTP sunucusu testleri (std.http):
 #
@@ -95,6 +97,7 @@ for src in *.marl; do
     port=$(sed -n 's|^// http: *||p' "$src" | head -1)
     sed -n -e 's|^// reply: \(.*\)$|\1|p' -e 's|^// reply:$||p' "$src" > "$TMP/expected_replies"
 
+    extra_flags=$(sed -n 's|^// flags: *||p' "$src" | head -1)
     configs=("-O0" "-O2")
     if grep -q '^@GPU' "$src"; then
         configs=("-O0" "-O2" "-O0 @vulkan" "-O2 @vulkan" "-O2 @vulkan-ayrik" "-O0 @cpu" "-O2 @cpu")
@@ -111,7 +114,7 @@ for src in *.marl; do
         case "$opt" in *" @"*) gpu_env="${opt##* @}"; copt="${opt% @*}" ;; esac
         if [ "$gpu_env" = vulkan-ayrik ]; then gpu_env=vulkan; staging=1; fi
         # ($opt bilerek tırnaksız: birden çok seçenek içerebilir)
-        $TIMEOUT "$COMPILER" "$src" $copt -o "$PROG" > "$TMP/err" 2>&1
+        $TIMEOUT "$COMPILER" "$src" $copt $extra_flags -o "$PROG" > "$TMP/err" 2>&1
         rc=$?
         if [ -n "$TIMEOUT" ] && [ "$rc" = 124 ]; then
             bad "$src $opt" "zaman asimi (60 sn): derleyici takildi"; continue

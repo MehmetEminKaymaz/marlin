@@ -1,0 +1,58 @@
+// flags: --fast-math
+// output: 12487500.0 1249950000
+// output: false true false false
+// output: -4642.757903708683 -163928.2737111261
+// output: 2.5
+// --fast-math: ondalıklı işlemlerin sırası değişebilir (indirgeme döngüleri
+// vektörleşir). NaN ve sonsuzluk kuralları korunur; sum() yine aynı sonucu
+// verir (aynı değerler matris_toplam_sirasi ile --fast-math olmadan da
+// hesaplanır).
+
+func topla(list<float64> l) -> float64 {
+    float64 t = 0.0;
+    for i in 0 .. len(l) { t = t + l[i]; }      // vektörleşen indirgeme
+    return t;
+}
+
+func doldur(int r, int c) -> matrix<float64> {
+    matrix<float64> m = zeros(r, c);
+    for i in 0 .. r {
+        for j in 0 .. c {
+            int p = i * c + j;
+            float64 v = 1.0 / (p + 1);
+            if p % 3 == 0 { v = 0.0 - v * 1000.0; }
+            m[i, j] = v;
+        }
+    }
+    return m;
+}
+
+func main() -> void {
+    // Değerler 0.25'in katı: her toplama sırası aynı (tam) sonucu verir
+    list<float64> l = [];
+    list<int> k = [];
+    for i in 0 .. 100000 {
+        push(l, (i % 1000) * 0.25);
+        push(k, i % 25000);
+    }
+    int ti = 0;
+    for i in 0 .. len(k) { ti = ti + k[i]; }
+    print(topla(l), ti);
+
+    // NaN ve sonsuzluk: NaN hiçbir şeye (kendisine de) eşit, küçük ya da
+    // büyük değildir. (nnan bayrağı verilseydi LLVM `nan == nan`ı true'ya
+    // katlayabilirdi.)
+    float64 z = 0.0;
+    float64 nan = z / z;
+    float64 inf = 1.0 / z;
+    print(nan == nan, inf > 1000000000000.0, nan < 1.0, nan >= 1.0);
+
+    // sum()'ın sırası --fast-math ile değişmez
+    matrix<float64> a = doldur(300, 500);
+    print(sum(a), sum(a * 3.0 - 1.0));
+
+    matrix<float64> b = fill(2, 2, 0.5) + fill(2, 2, 2.0);
+    print(b[1, 1]);
+    free(l);
+    free(k);
+}

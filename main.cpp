@@ -119,6 +119,10 @@ static const char* const kUsage =
     "                 program baska makinede calismayabilir). Ayrica x86-64-v2,\n"
     "                 x86-64-v3 (AVX2), x86-64-v4 (AVX-512) ya da LLVM'in tanidigi\n"
     "                 herhangi bir islemci adi (znver4, apple-m2 ...).\n"
+    "  --fast-math    ondalikli islemlerin sirasi degisebilir (birlesme, FMA ...):\n"
+    "                 toplama donguleri vektorlesir, sonuclar son basamaklarda\n"
+    "                 degisebilir. NaN / sonsuzluk kurallari korunur; sum()\n"
+    "                 yine ayni sonucu verir. Varsayilan: kapali (IEEE 754)\n"
     "  --gpu=auto     (varsayilan) @GPU fonksiyonlar GPU icin de derlenir; program\n"
     "                 calisirken GPU varsa onu (NVIDIA: CUDA, diger: Vulkan), yoksa\n"
     "                 CPU kopyasini kullanir. NVIDIA cekirdekleri derleme\n"
@@ -164,6 +168,7 @@ int main(int argc, char** argv) {
     unsigned optLevel = 2;
     std::string cpu;            // boş: NativeCodegen::defaultCpu
     bool printAst = false;
+    bool fastMath = false;
     enum class GpuMode { Auto, On, Off } gpuMode = GpuMode::Auto;
 
     for (int i = 1; i < argc; ++i) {
@@ -171,6 +176,7 @@ int main(int argc, char** argv) {
         if (arg == "-o" && i + 1 < argc) outputPath = argv[++i];
         else if (arg == "-I" && i + 1 < argc) importDirs.push_back(argv[++i]);
         else if (arg == "--print-ast") printAst = true;
+        else if (arg == "--fast-math") fastMath = true;
         else if (arg == "--gpu=off") gpuMode = GpuMode::Off;
         else if (arg == "--gpu=on") gpuMode = GpuMode::On;
         else if (arg == "--gpu=auto") gpuMode = GpuMode::Auto;
@@ -308,6 +314,8 @@ int main(int argc, char** argv) {
         moduleOp->dump();
         return 1;
     }
+
+    if (fastMath) marlin::relaxFloatingPoint(moduleOp);
 
     if (emit == EmitKind::MLIR)
         return writeText(outputPath, [&](llvm::raw_ostream& os) { moduleOp->print(os); }) ? 0 : 1;
