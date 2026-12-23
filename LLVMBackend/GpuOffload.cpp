@@ -32,6 +32,14 @@ constexpr int64_t kThreads = 16;
 constexpr int64_t kPerThread = 4;
 constexpr int64_t kTile = kThreads * kPerThread; // 64
 constexpr int64_t kTileK = 16;
+// Uzun iç boyutta (bkz. convertMatmul, split-K) hedeflenen blok sayısı ve bir
+// parçanın en küçük derinliği.
+constexpr int64_t kSplitBlocks = 256;
+constexpr int64_t kSplitMinDepth = 512;
+// Sonucu en çok bu kadar elemanlı çarpımlar döşemesiz hesaplanır (bkz.
+// convertMatmul, küçük sonuç); ilk adımın hedeflenen iş parçacığı sayısı.
+constexpr int64_t kSmallOutput = 4096;
+constexpr int64_t kSmallWorkers = 65536;
 
 // Birikim (bkz. convertToLaunch): iş parçacığının kendi kopyasında
 // biriktirebileceği en çok eleman sayısı (float64: 1 KB) ve birikimli
@@ -158,6 +166,31 @@ LogicalResult GpuOffloadPass::convertMatmul(linalg::MatmulOp op) {
     auto ifNonEmpty = b.create<scf::IfOp>(loc, nonEmpty, /*withElseRegion=*/false);
     b.setInsertionPointToStart(ifNonEmpty.thenBlock());
 
+    // UZUN İÇ BOYUT (split-K)
+    //
+    // Sonuç az döşemeliyse ((8 x 1M) * (1M x 4): tek döşeme) birkaç blok
+    // bütün iç boyutu sırayla tarar ve GPU'nun çoğu boş kalır. O zaman iç
+    // boyut S parçaya bölünür: z. blok sırası (gridDim.z) kendi parçasının
+    // çarpımını ara[z, satır, sütun]'a yazar; ardından bir çekirdek ara
+    // sonuçları z sırasıyla toplayıp sonuca ekler. Atomik işlem yoktur: sonuç
+    // her çalıştırmada aynıdır ve Vulkan'da da çalışır.
+    //   S = min(kSplitBlocks / döşeme sayısı, ceil(K / kSplitMinDepth))
+    Value tiles = b.create<arith::MulIOp>(loc, b.create<arith::CeilDivUIOp>(loc, cols, constant(kTile)),
+                                          b.create<arith::CeilDivUIOp>(loc, rows, constant(kTile)));
+    // Bölenler en az 1: boş matrislerde (satır, sütun ya da K = 0) bu değerler
+    // hiç kullanılmasa da hesaplanır ve sıfıra bölme işlemciyi durdurur.
+    Value splits = b.create<arith::DivUIOp>(loc, constant(kSplitBlocks), b.create<arith::MaxUIOp>(loc, tiles, one));
+    splits = b.create<arith::MinUIOp>(loc, splits, b.create<arith::CeilDivUIOp>(loc, depth, constant(kSplitMinDepth)));
+    // Parça derinliği şerit genişliğinin katı.
+    Value chunk = b.create<arith::MulIOp>(
+        loc, b.create<arith::CeilDivUIOp>(
+                 loc, b.create<arith::CeilDivUIOp>(loc, depth, b.create<arith::MaxUIOp>(loc, splits, one)),
+                 constant(kTileK)),
+        constant(kTileK));
+    chunk = b.create<arith::MaxUIOp>(loc, chunk, constant(kTileK));
+    splits = b.create<arith::CeilDivUIOp>(loc, depth, chunk); // boş parça kalmasın
+    Value split = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ugt, splits, one);
+
     Value tile = constant(kTile);
     auto workgroup = gpu::AddressSpaceAttr::get(context, gpu::AddressSpace::Workgroup);
     auto lhsTileType = MemRefType::get({kTile, kTileK}, elementType, MemRefLayoutAttrInterface(),
@@ -165,108 +198,221 @@ LogicalResult GpuOffloadPass::convertMatmul(linalg::MatmulOp op) {
     auto rhsTileType = MemRefType::get({kTileK, kTile}, elementType, MemRefLayoutAttrInterface(),
                                        workgroup);
     Type tileTypes[] = {lhsTileType, rhsTileType};
-    auto launch = b.create<gpu::LaunchOp>(
-        loc, b.create<arith::CeilDivUIOp>(loc, cols, tile),
-        b.create<arith::CeilDivUIOp>(loc, rows, tile), one, constant(kThreads),
-        constant(kThreads), one, /*dynamicSharedMemorySize=*/Value(), /*asyncTokenType=*/Type(),
-        /*asyncDependencies=*/ValueRange(), /*workgroupAttributions=*/TypeRange(tileTypes));
-    Block* kernel = &launch.getBody().front();
-    b.setInsertionPointToEnd(kernel);
-    Value lhsTile = launch.getWorkgroupAttributions()[0];
-    Value rhsTile = launch.getWorkgroupAttributions()[1];
+    Value gridX = b.create<arith::CeilDivUIOp>(loc, cols, tile);
+    Value gridY = b.create<arith::CeilDivUIOp>(loc, rows, tile);
 
-    // Çekirdeğin içinde kullanılan sabitler çekirdekte üretilir.
-    zero = constant(0);
-    one = constant(1);
-    tile = constant(kTile);
-    Value threads = constant(kThreads);
-    Value tx = launch.getThreadIds().x, ty = launch.getThreadIds().y;
-    Value rowBase = b.create<arith::MulIOp>(loc, launch.getBlockIds().y, constant(kTile));
-    Value colBase = b.create<arith::MulIOp>(loc, launch.getBlockIds().x, constant(kTile));
-    Value thread = b.create<arith::AddIOp>(loc, b.create<arith::MulIOp>(loc, ty, threads), tx);
-    Value zeroElement = b.create<arith::ConstantOp>(loc, b.getZeroAttr(elementType));
+    // Çekirdek: `partial` verilmişse z. parçanın çarpımı ara[z]'ye yazılır,
+    // verilmemişse bütün iç boyutun çarpımı sonuca eklenir.
+    auto emitLaunch = [&](Value gridZ, Value partial) -> gpu::LaunchOp {
+        auto launch = b.create<gpu::LaunchOp>(
+            loc, gridX, gridY, gridZ, constant(kThreads), constant(kThreads), constant(1),
+            /*dynamicSharedMemorySize=*/Value(), /*asyncTokenType=*/Type(),
+            /*asyncDependencies=*/ValueRange(), /*workgroupAttributions=*/TypeRange(tileTypes));
+        OpBuilder::InsertionGuard launchGuard(b);
+        Block* kernel = &launch.getBody().front();
+        b.setInsertionPointToEnd(kernel);
+        Value lhsTile = launch.getWorkgroupAttributions()[0];
+        Value rhsTile = launch.getWorkgroupAttributions()[1];
 
-    // matrix[row, col], sınır dışındaysa 0.
-    auto loadOrZero = [&](Value matrix, Value row, Value col, Value rowLimit, Value colLimit) {
-        auto inside = b.create<scf::IfOp>(
-            loc, both(lessThan(row, rowLimit), lessThan(col, colLimit)),
-            [&](OpBuilder& nb, Location l) {
-                nb.create<scf::YieldOp>(
-                    l, nb.create<memref::LoadOp>(l, matrix, ValueRange{row, col}).getResult());
-            },
-            [&](OpBuilder& nb, Location l) { nb.create<scf::YieldOp>(l, zeroElement); });
-        return inside.getResult(0);
+        // Çekirdeğin içinde kullanılan sabitler çekirdekte üretilir.
+        Value zero = constant(0);
+        Value one = constant(1);
+        Value tile = constant(kTile);
+        Value threads = constant(kThreads);
+        Value tx = launch.getThreadIds().x, ty = launch.getThreadIds().y;
+        Value rowBase = b.create<arith::MulIOp>(loc, launch.getBlockIds().y, constant(kTile));
+        Value colBase = b.create<arith::MulIOp>(loc, launch.getBlockIds().x, constant(kTile));
+        Value thread = b.create<arith::AddIOp>(loc, b.create<arith::MulIOp>(loc, ty, threads), tx);
+        Value zeroElement = b.create<arith::ConstantOp>(loc, b.getZeroAttr(elementType));
+        // Bu bloğun iç boyut aralığı [kBegin, kEnd).
+        Value kBegin = zero, kEnd = depth;
+        if (partial) {
+            kBegin = b.create<arith::MulIOp>(loc, launch.getBlockIds().z, chunk);
+            kEnd = b.create<arith::MinUIOp>(loc, b.create<arith::AddIOp>(loc, kBegin, chunk), depth);
+        }
+
+        // matrix[row, col], sınır dışındaysa 0.
+        auto loadOrZero = [&](Value matrix, Value row, Value col, Value rowLimit, Value colLimit) {
+            auto inside = b.create<scf::IfOp>(
+                loc, both(lessThan(row, rowLimit), lessThan(col, colLimit)),
+                [&](OpBuilder& nb, Location l) {
+                    nb.create<scf::YieldOp>(
+                        l, nb.create<memref::LoadOp>(l, matrix, ValueRange{row, col}).getResult());
+                },
+                [&](OpBuilder& nb, Location l) { nb.create<scf::YieldOp>(l, zeroElement); });
+            return inside.getResult(0);
+        };
+
+        // Her iş parçacığı bir şeridin (kTile * kTileK eleman) bu kadarını taşır.
+        constexpr int64_t kLoadsPerThread = kTile * kTileK / (kThreads * kThreads);
+        llvm::SmallVector<Value, kPerThread * kPerThread> initial(kPerThread * kPerThread, zeroElement);
+        auto stripLoop = b.create<scf::ForOp>(loc, kBegin, kEnd, constant(kTileK), initial);
+        {
+            OpBuilder::InsertionGuard guard(b);
+            b.setInsertionPointToStart(stripLoop.getBody());
+            Value k0 = stripLoop.getInductionVar();
+            for (int64_t q = 0; q < kLoadsPerThread; ++q) {
+                Value element = b.create<arith::AddIOp>(loc, thread, constant(q * kThreads * kThreads));
+                // A şeridi kTile x kTileK, B şeridi kTileK x kTile; ikisi de satır satır.
+                Value lhsRow = b.create<arith::DivUIOp>(loc, element, constant(kTileK));
+                Value lhsCol = b.create<arith::RemUIOp>(loc, element, constant(kTileK));
+                Value value = loadOrZero(lhs, b.create<arith::AddIOp>(loc, rowBase, lhsRow),
+                                         b.create<arith::AddIOp>(loc, k0, lhsCol), rows, kEnd);
+                b.create<memref::StoreOp>(loc, value, lhsTile, ValueRange{lhsRow, lhsCol});
+
+                Value rhsRow = b.create<arith::DivUIOp>(loc, element, tile);
+                Value rhsCol = b.create<arith::RemUIOp>(loc, element, tile);
+                value = loadOrZero(rhs, b.create<arith::AddIOp>(loc, k0, rhsRow),
+                                   b.create<arith::AddIOp>(loc, colBase, rhsCol), kEnd, cols);
+                b.create<memref::StoreOp>(loc, value, rhsTile, ValueRange{rhsRow, rhsCol});
+            }
+            b.create<gpu::BarrierOp>(loc);
+
+            auto innerLoop = b.create<scf::ForOp>(loc, zero, constant(kTileK), one,
+                                                  stripLoop.getRegionIterArgs());
+            {
+                OpBuilder::InsertionGuard innerGuard(b);
+                b.setInsertionPointToStart(innerLoop.getBody());
+                Value kk = innerLoop.getInductionVar();
+                llvm::SmallVector<Value, kPerThread> lhsValues, rhsValues;
+                for (int64_t r = 0; r < kPerThread; ++r) {
+                    Value row = b.create<arith::AddIOp>(loc, ty, constant(r * kThreads));
+                    lhsValues.push_back(b.create<memref::LoadOp>(loc, lhsTile, ValueRange{row, kk}));
+                    Value col = b.create<arith::AddIOp>(loc, tx, constant(r * kThreads));
+                    rhsValues.push_back(b.create<memref::LoadOp>(loc, rhsTile, ValueRange{kk, col}));
+                }
+                llvm::SmallVector<Value, kPerThread * kPerThread> sums;
+                for (int64_t r = 0; r < kPerThread; ++r)
+                    for (int64_t c = 0; c < kPerThread; ++c)
+                        sums.push_back(multiplyAdd(innerLoop.getRegionIterArgs()[r * kPerThread + c],
+                                                   lhsValues[r], rhsValues[c]));
+                b.create<scf::YieldOp>(loc, sums);
+            }
+            // Şerit bir sonraki turda üzerine yazılmadan önce herkes işini bitirmeli.
+            b.create<gpu::BarrierOp>(loc);
+            b.create<scf::YieldOp>(loc, innerLoop.getResults());
+        }
+
+        for (int64_t r = 0; r < kPerThread; ++r) {
+            Value row = b.create<arith::AddIOp>(loc, rowBase,
+                                                b.create<arith::AddIOp>(loc, ty, constant(r * kThreads)));
+            for (int64_t c = 0; c < kPerThread; ++c) {
+                Value col = b.create<arith::AddIOp>(
+                    loc, colBase, b.create<arith::AddIOp>(loc, tx, constant(c * kThreads)));
+                auto inside = b.create<scf::IfOp>(loc, both(lessThan(row, rows), lessThan(col, cols)),
+                                                  /*withElseRegion=*/false);
+                OpBuilder::InsertionGuard guard(b);
+                b.setInsertionPointToStart(inside.thenBlock());
+                Value sum = stripLoop.getResult(r * kPerThread + c);
+                if (partial) {
+                    b.create<memref::StoreOp>(loc, sum, partial,
+                                              ValueRange{launch.getBlockIds().z, row, col});
+                    continue;
+                }
+                Value old = b.create<memref::LoadOp>(loc, out, ValueRange{row, col});
+                Value updated = isFloat ? b.create<arith::AddFOp>(loc, old, sum).getResult()
+                                        : b.create<arith::AddIOp>(loc, old, sum).getResult();
+                b.create<memref::StoreOp>(loc, updated, out, ValueRange{row, col});
+            }
+        }
+        b.create<gpu::TerminatorOp>(loc);
+        return launch;
     };
 
-    // Her iş parçacığı bir şeridin (kTile * kTileK eleman) bu kadarını taşır.
-    constexpr int64_t kLoadsPerThread = kTile * kTileK / (kThreads * kThreads);
-    llvm::SmallVector<Value, kPerThread * kPerThread> initial(kPerThread * kPerThread, zeroElement);
-    auto stripLoop = b.create<scf::ForOp>(loc, zero, depth, constant(kTileK), initial);
+    // KÜÇÜK SONUÇ (en çok kSmallOutput eleman; (8 x 1M) * (1M x 4) gibi)
+    //
+    // Döşemeli çekirdek her blokta 64 x 64 sonucun hepsini hesaplar; sonuç
+    // 8 x 4 ise işlemlerin 127 / 128'i boşa gider (float64 hızı tüketici
+    // kartlarda float32'nin 1/64'ü: RTX 4060'ta 1M derinlikte ~35 ms). Küçük
+    // sonuçta her eleman iç boyut boyunca bir indirgemedir:
+    //   1. (c, p): ara[c, p] = Σ A[satır, k] * B[k, sütun],  k = c, c + C, ...
+    //   2. (p):    sonuç[p] += ara[0, p] + ... + ara[C - 1, p]   (sırayla)
+    // İki paralel döngü de aşağıda (2) GPU çekirdeği olur.
+    Value outputs = b.create<arith::MulIOp>(loc, rows, cols);
+    Value small = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ule, outputs, constant(kSmallOutput));
+    auto ifSmall = b.create<scf::IfOp>(loc, small, /*withElseRegion=*/true);
     {
         OpBuilder::InsertionGuard guard(b);
-        b.setInsertionPointToStart(stripLoop.getBody());
-        Value k0 = stripLoop.getInductionVar();
-        for (int64_t q = 0; q < kLoadsPerThread; ++q) {
-            Value element = b.create<arith::AddIOp>(loc, thread, constant(q * kThreads * kThreads));
-            // A şeridi kTile x kTileK, B şeridi kTileK x kTile; ikisi de satır satır.
-            Value lhsRow = b.create<arith::DivUIOp>(loc, element, constant(kTileK));
-            Value lhsCol = b.create<arith::RemUIOp>(loc, element, constant(kTileK));
-            Value value = loadOrZero(lhs, b.create<arith::AddIOp>(loc, rowBase, lhsRow),
-                                     b.create<arith::AddIOp>(loc, k0, lhsCol), rows, depth);
-            b.create<memref::StoreOp>(loc, value, lhsTile, ValueRange{lhsRow, lhsCol});
-
-            Value rhsRow = b.create<arith::DivUIOp>(loc, element, tile);
-            Value rhsCol = b.create<arith::RemUIOp>(loc, element, tile);
-            value = loadOrZero(rhs, b.create<arith::AddIOp>(loc, k0, rhsRow),
-                               b.create<arith::AddIOp>(loc, colBase, rhsCol), depth, cols);
-            b.create<memref::StoreOp>(loc, value, rhsTile, ValueRange{rhsRow, rhsCol});
-        }
-        b.create<gpu::BarrierOp>(loc);
-
-        auto innerLoop = b.create<scf::ForOp>(loc, zero, constant(kTileK), one,
-                                              stripLoop.getRegionIterArgs());
-        {
-            OpBuilder::InsertionGuard innerGuard(b);
-            b.setInsertionPointToStart(innerLoop.getBody());
-            Value kk = innerLoop.getInductionVar();
-            llvm::SmallVector<Value, kPerThread> lhsValues, rhsValues;
-            for (int64_t r = 0; r < kPerThread; ++r) {
-                Value row = b.create<arith::AddIOp>(loc, ty, constant(r * kThreads));
-                lhsValues.push_back(b.create<memref::LoadOp>(loc, lhsTile, ValueRange{row, kk}));
-                Value col = b.create<arith::AddIOp>(loc, tx, constant(r * kThreads));
-                rhsValues.push_back(b.create<memref::LoadOp>(loc, rhsTile, ValueRange{kk, col}));
-            }
-            llvm::SmallVector<Value, kPerThread * kPerThread> sums;
-            for (int64_t r = 0; r < kPerThread; ++r)
-                for (int64_t c = 0; c < kPerThread; ++c)
-                    sums.push_back(multiplyAdd(innerLoop.getRegionIterArgs()[r * kPerThread + c],
-                                               lhsValues[r], rhsValues[c]));
-            b.create<scf::YieldOp>(loc, sums);
-        }
-        // Şerit bir sonraki turda üzerine yazılmadan önce herkes işini bitirmeli.
-        b.create<gpu::BarrierOp>(loc);
-        b.create<scf::YieldOp>(loc, innerLoop.getResults());
+        b.setInsertionPointToStart(ifSmall.thenBlock());
+        Value chunks = b.create<arith::DivUIOp>(loc, constant(kSmallWorkers), b.create<arith::MaxUIOp>(loc, outputs, one));
+        chunks = b.create<arith::MaxUIOp>(loc, b.create<arith::MinUIOp>(loc, chunks, depth), one);
+        auto partialType = MemRefType::get({ShapedType::kDynamic, ShapedType::kDynamic}, elementType);
+        Value partialSizes[] = {chunks, outputs};
+        Value partial = b.create<gpu::AllocOp>(loc, partialType, /*asyncToken=*/Type(), ValueRange(),
+                                               ValueRange(partialSizes), ValueRange())
+                            .getMemref();
+        Value lowers[] = {zero, zero}, uppers[] = {chunks, outputs}, steps[] = {one, one};
+        b.create<scf::ParallelOp>(
+            loc, ValueRange(lowers), ValueRange(uppers), ValueRange(steps),
+            [&](OpBuilder&, Location, ValueRange ivs) {
+                Value row = b.create<arith::DivUIOp>(loc, ivs[1], cols);
+                Value col = b.create<arith::RemUIOp>(loc, ivs[1], cols);
+                auto dot = b.create<scf::ForOp>(
+                    loc, ivs[0], depth, chunks, ValueRange(b.create<arith::ConstantOp>(loc, b.getZeroAttr(elementType)).getResult()),
+                    [&](OpBuilder&, Location, Value k, ValueRange acc) {
+                        Value x = b.create<memref::LoadOp>(loc, lhs, ValueRange{row, k});
+                        Value y = b.create<memref::LoadOp>(loc, rhs, ValueRange{k, col});
+                        b.create<scf::YieldOp>(loc, multiplyAdd(acc[0], x, y));
+                    });
+                b.create<memref::StoreOp>(loc, dot.getResult(0), partial, ivs);
+            });
+        b.create<scf::ParallelOp>(
+            loc, ValueRange(zero), ValueRange(outputs), ValueRange(one),
+            [&](OpBuilder&, Location, ValueRange ivs) {
+                Value row = b.create<arith::DivUIOp>(loc, ivs[0], cols);
+                Value col = b.create<arith::RemUIOp>(loc, ivs[0], cols);
+                Value old = b.create<memref::LoadOp>(loc, out, ValueRange{row, col});
+                auto fold = b.create<scf::ForOp>(
+                    loc, zero, chunks, one, ValueRange(old),
+                    [&](OpBuilder&, Location, Value c, ValueRange acc) {
+                        Value part = b.create<memref::LoadOp>(loc, partial, ValueRange{c, ivs[0]});
+                        Value sum = isFloat ? b.create<arith::AddFOp>(loc, acc[0], part).getResult()
+                                            : b.create<arith::AddIOp>(loc, acc[0], part).getResult();
+                        b.create<scf::YieldOp>(loc, sum);
+                    });
+                b.create<memref::StoreOp>(loc, fold.getResult(0), out, ValueRange{row, col});
+            });
+        b.create<gpu::DeallocOp>(loc, /*asyncToken=*/Type(), ValueRange(), partial);
     }
+    // Döşemeli çekirdek ifSmall'un else kolunda.
+    b.setInsertionPointToStart(ifSmall.elseBlock());
 
-    for (int64_t r = 0; r < kPerThread; ++r) {
-        Value row = b.create<arith::AddIOp>(loc, rowBase,
-                                            b.create<arith::AddIOp>(loc, ty, constant(r * kThreads)));
-        for (int64_t c = 0; c < kPerThread; ++c) {
-            Value col = b.create<arith::AddIOp>(
-                loc, colBase, b.create<arith::AddIOp>(loc, tx, constant(c * kThreads)));
-            auto inside = b.create<scf::IfOp>(loc, both(lessThan(row, rows), lessThan(col, cols)),
-                                              /*withElseRegion=*/false);
-            OpBuilder::InsertionGuard guard(b);
-            b.setInsertionPointToStart(inside.thenBlock());
-            Value old = b.create<memref::LoadOp>(loc, out, ValueRange{row, col});
-            Value sum = stripLoop.getResult(r * kPerThread + c);
-            Value updated = isFloat ? b.create<arith::AddFOp>(loc, old, sum).getResult()
-                                    : b.create<arith::AddIOp>(loc, old, sum).getResult();
-            b.create<memref::StoreOp>(loc, updated, out, ValueRange{row, col});
-        }
+    auto ifSplit = b.create<scf::IfOp>(loc, split, /*withElseRegion=*/true);
+    gpu::LaunchOp whole, parts;
+    {
+        OpBuilder::InsertionGuard guard(b);
+        b.setInsertionPointToStart(ifSplit.elseBlock());
+        whole = emitLaunch(one, Value());
+
+        b.setInsertionPointToStart(ifSplit.thenBlock());
+        auto partialType = MemRefType::get({ShapedType::kDynamic, ShapedType::kDynamic, ShapedType::kDynamic},
+                                           elementType);
+        Value partialSizes[] = {splits, rows, cols};
+        Value partial = b.create<gpu::AllocOp>(loc, partialType, /*asyncToken=*/Type(), ValueRange(),
+                                               ValueRange(partialSizes), ValueRange())
+                            .getMemref();
+        parts = emitLaunch(splits, partial);
+        // sonuç[satır, sütun] += ara[0, ...] + ara[1, ...] + ... (z sırasıyla);
+        // bu paralel döngü de aşağıda (2) GPU çekirdeği olur.
+        Value lowers[] = {zero, zero}, uppers[] = {rows, cols}, steps[] = {one, one};
+        b.create<scf::ParallelOp>(
+            loc, ValueRange(lowers), ValueRange(uppers), ValueRange(steps),
+            [&](OpBuilder&, Location, ValueRange ivs) {
+                Value old = b.create<memref::LoadOp>(loc, out, ivs);
+                auto fold = b.create<scf::ForOp>(
+                    loc, zero, splits, one, ValueRange(old),
+                    [&](OpBuilder&, Location, Value z, ValueRange acc) {
+                        Value part = b.create<memref::LoadOp>(loc, partial, ValueRange{z, ivs[0], ivs[1]});
+                        Value sum = isFloat ? b.create<arith::AddFOp>(loc, acc[0], part).getResult()
+                                            : b.create<arith::AddIOp>(loc, acc[0], part).getResult();
+                        b.create<scf::YieldOp>(loc, sum);
+                    });
+                b.create<memref::StoreOp>(loc, fold.getResult(0), out, ivs);
+            });
+        b.create<gpu::DeallocOp>(loc, /*asyncToken=*/Type(), ValueRange(), partial);
     }
-    b.create<gpu::TerminatorOp>(loc);
-    return prepareKernel(launch, ifNonEmpty);
+    if (failed(prepareKernel(whole, ifNonEmpty))) return failure();
+    return prepareKernel(parts, ifNonEmpty);
 }
 
 // (i0, i1, ...) → satır sırasıyla tek sıra numarası; ve tersi.
