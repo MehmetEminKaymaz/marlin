@@ -3,6 +3,7 @@
 
 Kullanım: python3 bench/diller/rapor.py [sonuclar.tsv] [rapor.html]
 Aynı dizinde yorum.html varsa raporun "Değerlendirme" bölümüne olduğu gibi eklenir.
+Aynı dizinde sonuclar.onceki.tsv varsa (önceki bir ölçüm) Marlin'in o ölçüme göre değişimi gösterilir.
 Ölçülen programların kaynakları rapora gömülür: iş yükü adına tıklanınca açılır.
 """
 import html
@@ -15,6 +16,7 @@ import sys
 DIR = os.path.dirname(os.path.abspath(__file__))
 GIRDI = sys.argv[1] if len(sys.argv) > 1 else os.path.join(DIR, "sonuclar.tsv")
 CIKTI = sys.argv[2] if len(sys.argv) > 2 else os.path.join(DIR, "rapor.html")
+ONCEKI = os.path.join(DIR, "sonuclar.onceki.tsv")
 
 # Dil -> (görünen ad, renk yuvası). Renk dili izler, sırayı değil.
 DILLER = {
@@ -75,6 +77,13 @@ AYARLAMA = {
               "<code>matmul</code>'unun karşılığı.",
     "matmul_gpu": "MAX çekirdek kütüphanesinin GPU <code>matmul</code>'u. Bu GPU'da yalnızca TF32 tensör "
                   "çekirdekli yolu var (ara hassasiyet daha düşük); bu girdilerde sonuç aynı.",
+}
+
+# Önceki ölçümden bu yana Marlin'de ne değişti (HTML; "önceki ölçüme göre" bölümü)
+GELISIM_NOTU = {
+    "mandel_par": "Paralel döngünün blokları iş parçacıklarına dinamik dağıtılıyor (ortak sayaçtan).",
+    "kmeans_par": "Döngü sınırından belli matris indeks denetimleri kalktı; bloklar dinamik dağıtılıyor; "
+                  "birikim kopyaları ayrı önbellek satırlarında.",
 }
 
 # GPU'ya özgü API adları (kod miktarı bölümü için)
@@ -418,6 +427,56 @@ def kod_miktari_bolumu():
         + "".join(gpu_satir) + '</tbody></table></div></section>')
 
 
+def gelisim_bolumu():
+    """sonuclar.onceki.tsv'ye göre Marlin'in değişimi. Süreler makinenin o anki durumuna göre
+    oynadığı için aynı ölçümdeki taban dile (C / CUDA) oran da gösterilir."""
+    if not os.path.exists(ONCEKI):
+        return ""
+    eski_meta, eski_satirlar = oku(ONCEKI)
+    eski = {}
+    for s in eski_satirlar:
+        eski.setdefault(s["ad"], {})[s["dil"]] = s
+    satir, gruplar = [], []
+    for gid, baslik, taban, _, adlar in GRUPLAR:
+        rs = []
+        for ad in adlar:
+            yeni_v, eski_v = veri.get(ad, {}), eski.get(ad, {})
+            m1, m0 = sayi(yeni_v.get("marlin", {}).get("en_iyi_ms")), sayi(eski_v.get("marlin", {}).get("en_iyi_ms"))
+            t1, t0 = sayi(yeni_v.get(taban, {}).get("en_iyi_ms")), sayi(eski_v.get(taban, {}).get("en_iyi_ms"))
+            if not (m1 and m0):
+                continue
+            hiz = m0 / m1
+            rs.append(hiz)
+            r0 = oran_yaz(m0 / t0) if t0 else "–"
+            r1 = oran_yaz(m1 / t1) if t1 else "–"
+            virgul = lambda x: f"{x:.2f}".replace(".", ",")
+            if hiz >= 1.10:
+                degisim = f'<span class="iyi">{virgul(hiz)}× hızlı</span>'
+            elif hiz <= 1 / 1.10:
+                degisim = f'<span class="kotu">{virgul(1 / hiz)}× yavaş</span>'
+            else:
+                degisim = '<span class="not">aynı</span>'
+            satir.append(
+                f'<tr><td class="sol">{kod_dugmesi(ad)}<br><small>{e(baslik)}</small></td>'
+                f'<td>{ms_yaz(m0)}</td><td><b>{ms_yaz(m1)}</b></td><td class="nw">{degisim}</td>'
+                f'<td class="nw">{r0} → <b>{r1}</b> <small>{e(DILLER[taban][0])}</small></td>'
+                f'<td class="sol aciklama">{GELISIM_NOTU.get(ad, "")}</td></tr>')
+        g = geo(rs)
+        if g:
+            gruplar.append(f"{e(baslik.lower())}: <b>{g:.2f}×</b>".replace(".", ","))
+    if not satir:
+        return ""
+    return (
+        '<section><h2>Önceki ölçüme göre Marlin</h2>'
+        f'<p class="not">Önceki ölçüm: {e(eski_meta.get("tarih", "?"))}. Aynı makine, aynı programlar; yalnızca Marlin '
+        'derleyicisi değişti. Bu makinede süreler ölçümden ölçüme %5-10 oynar; bu yüzden ±%10 içindeki değişim '
+        '"aynı" sayılır ve aynı ölçümdeki C\'ye (GPU\'da CUDA C\'ye) oran da gösterilir. Hızlanma (eski / yeni '
+        f'süre) geometrik ortalaması: {", ".join(gruplar)}.</p>'
+        '<div class="scroll"><table><thead><tr><th class="sol">İş yükü</th><th>Önce (ms)</th><th>Şimdi (ms)</th>'
+        '<th>Değişim</th><th>Marlin / taban</th><th class="sol">Ne değişti</th></tr></thead><tbody>'
+        + "".join(satir) + '</tbody></table></div></section>')
+
+
 def derleme_tablosu():
     satir = []
     for d, (adi, _) in DILLER.items():
@@ -486,6 +545,7 @@ body{margin:0;background:var(--page);color:var(--text-primary);font:16px/1.55 "S
 main{max-width:1080px;margin:0 auto;padding:36px 18px 64px}
 h1{font-size:clamp(28px,4.4vw,44px);line-height:1.08;margin:0 0 10px;font-weight:700}h2{font-size:19px;margin:0 0 6px}h3{font-size:16px;margin:20px 0 6px}
 .alt{color:var(--text-secondary);margin:0 0 20px}
+.nw{white-space:nowrap}
 section,.kart{background:var(--surface-1);border:1px solid var(--border);border-radius:10px;padding:20px 22px;margin:18px 0}
 .not{color:var(--text-secondary);margin:0 0 12px;font-size:14px}
 .kutular{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:18px 0}
@@ -680,6 +740,7 @@ sayfa = f"""<!DOCTYPE html>
 <h1>{e(sayfa_basligi)}</h1>
 <p class="alt">{e(meta.get("tarih", ""))} · {e(meta.get("islemci", ""))} · her program {e(meta.get("tekrar", "?"))} kez çalıştırıldı, en iyi süre kullanıldı (tabloda üzerine gelince ortanca görünür). Kalın sayı: o satırın en hızlısı. İş yükü adına tıklayınca her dildeki kod açılır.</p>
 {ozet()}
+{gelisim_bolumu()}
 <section class="yorum"><h2>Değerlendirme</h2>{yorum or '<p class="not">yorum.html yok.</p>'}</section>
 {"".join(bolumler)}
 {ayarli_bolumu()}

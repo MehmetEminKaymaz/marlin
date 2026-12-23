@@ -1,1 +1,1 @@
-Marlin düz kodda C ve Mojo ile aynı ligde; matris çarpımında ayarlı Mojo kütüphanesi önde, GPU'da tek @GPU ile elle yazılmış CUDA'yı yakalıyor
+Marlin düz kodda C ve Mojo ile aynı ligde; çok çekirdekte dinamik dağıtımla C'yi geçti, matris çarpımında ayarlı Mojo kütüphanesi önde, GPU'da tek @GPU ile elle yazılmış CUDA'yı yakalıyor
