@@ -11,6 +11,8 @@
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 
+#include <algorithm>
+
 using namespace mlir;
 
 namespace {
@@ -20,6 +22,8 @@ namespace {
 constexpr int64_t kMaxChunks = 256;
 // Bundan büyük hedefler döngüden sonra paralel birleştirilir.
 constexpr int64_t kParallelMergeElements = 16384;
+// Önbellek satırı (bayt): parça kopyaları bu sınırda başlar.
+constexpr int64_t kCacheLine = 64;
 
 // Döngünün birikim yaptığı bir bellek (döngünün dışında tanımlı).
 struct Target {
@@ -27,7 +31,8 @@ struct Target {
     Type elementType;
     SmallVector<Value, 4> sizes; // her boyutun uzunluğu (index); döngüden önce hesaplanır
     Value count;                 // eleman sayısı (boyutsuz yuva: 1)
-    Value copies;                // parça kopyaları: memref<?xT>, parça c'ninki [c*count, (c+1)*count)
+    Value stride;                // bir parçanın kopyasının yeri: count, 64 baytın katına tamamlanmış
+    Value copies;                // parça kopyaları: memref<?xT>, parça c'ninki [c*stride, c*stride+count)
     SmallVector<memref::AtomicRMWOp, 4> updates;
 };
 
@@ -170,10 +175,20 @@ LogicalResult ParallelAccumulatePass::privatize(scf::ParallelOp loop,
         loc, b.create<arith::CeilDivUIOp>(loc, iterations, b.create<arith::MaxUIOp>(loc, chunks, one)), one);
     chunks = b.create<arith::CeilDivUIOp>(loc, iterations, chunkSize);
 
+    // Her parçanın kopyası ayrı önbellek satırlarında: yer 64 baytın katı,
+    // bellek 64 bayt hizalı. Aksi halde komşu parçalar (aynı anda başka iş
+    // parçacıklarında çalışırlar) aynı satıra yazar ve satır çekirdekler
+    // arasında gidip gelir (false sharing; kmeans_par'ın güncelleme adımı
+    // tek parçalık bloklarla %30 yavaşlıyordu).
     for (auto& [memref, target] : targets) {
+        const int64_t bytes = std::max<int64_t>(1, target.elementType.getIntOrFloatBitWidth() / 8);
+        Value perLine = constant(std::max<int64_t>(1, kCacheLine / bytes));
+        target.stride = b.create<arith::MulIOp>(
+            loc, b.create<arith::CeilDivUIOp>(loc, target.count, perLine), perLine);
         auto copiesType = MemRefType::get({ShapedType::kDynamic}, target.elementType);
         target.copies = b.create<memref::AllocOp>(
-            loc, copiesType, ValueRange(b.create<arith::MulIOp>(loc, chunks, target.count).getResult()));
+            loc, copiesType, ValueRange(b.create<arith::MulIOp>(loc, chunks, target.stride).getResult()),
+            b.getI64IntegerAttr(kCacheLine));
     }
 
     // Parçalar.
@@ -183,7 +198,7 @@ LogicalResult ParallelAccumulatePass::privatize(scf::ParallelOp loop,
             Value chunk = ivs[0];
             // Parçanın kopyaları birim elemanla başlar.
             for (auto& [memref, target] : targets) {
-                Value base = nb.create<arith::MulIOp>(l, chunk, target.count);
+                Value base = nb.create<arith::MulIOp>(l, chunk, target.stride);
                 Value identity = arith::getIdentityValue(target.kind, target.elementType, nb, l);
                 Value c0 = nb.create<arith::ConstantIndexOp>(l, 0);
                 Value c1 = nb.create<arith::ConstantIndexOp>(l, 1);
@@ -223,7 +238,7 @@ LogicalResult ParallelAccumulatePass::privatize(scf::ParallelOp loop,
             OpBuilder ub(update);
             Location l = update.getLoc();
             Value at = ub.create<arith::AddIOp>(
-                l, ub.create<arith::MulIOp>(l, chunk, target.count),
+                l, ub.create<arith::MulIOp>(l, chunk, target.stride),
                 linearize(ub, l, update.getIndices(), target.sizes));
             // İç içe bir paralel döngüde: kopyaya da atomik.
             if (update->getParentOfType<scf::ParallelOp>() != chunkLoop) {
@@ -262,7 +277,7 @@ LogicalResult ParallelAccumulatePass::privatize(scf::ParallelOp loop,
             auto fold = mb.create<scf::ForOp>(
                 l, c0, chunks, c1, ValueRange(initial),
                 [&](OpBuilder& fb, Location fl, Value c, ValueRange acc) {
-                    Value at = fb.create<arith::AddIOp>(fl, fb.create<arith::MulIOp>(fl, c, target.count), e);
+                    Value at = fb.create<arith::AddIOp>(fl, fb.create<arith::MulIOp>(fl, c, target.stride), e);
                     Value part = fb.create<memref::LoadOp>(fl, target.copies, ValueRange(at));
                     fb.create<scf::YieldOp>(fl, arith::getReductionOp(target.kind, fb, fl, acc[0], part));
                 });

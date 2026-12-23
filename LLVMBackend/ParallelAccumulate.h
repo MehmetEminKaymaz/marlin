@@ -33,7 +33,9 @@ namespace marlin {
 //
 //   →  %n = yineleme sayısı, %S = hedeflerin toplam eleman sayısı
 //      %parca = min(256, %n, max(1, %n / %S))     parça sayısı
-//      %P = alloc(%parca * |T|)                    her parçaya T'nin bir kopyası
+//      %P = alloc(%parca * |T|')                   her parçaya T'nin bir kopyası
+//                                                  (|T'|: |T| 64 baytın katına
+//                                                  tamamlanmış, %P 64 bayt hizalı)
 //      scf.parallel (%c) = (0) to (%parca) {
 //        %P[c] = birim eleman (0, +sonsuz ...)
 //        scf.for %k in c. parçanın yinelemeleri {
@@ -50,6 +52,11 @@ namespace marlin {
 // kopyaları sıfırlamak ve birleştirmek döngünün kendisinden pahalı olmaz.
 // Hedef döngüden büyükse (ör. yineleme sayısından çok kutulu histogram) tek
 // parça kalır ve döngü sıralı çalışır.
+//
+// Kopyalar ayrı önbellek satırlarındadır: komşu parçalar aynı anda farklı
+// iş parçacıklarında çalışabilir (bloklar dinamik dağıtılır, bkz.
+// DynamicParallelFor.h); aynı satıra yazsalar satır çekirdekler arasında
+// gidip gelirdi (false sharing).
 //
 // Birleştirme, hedef büyükse (16384 elemandan çok) elemanlar üzerinde paralel
 // döngüdür (her eleman yine parça sırasıyla birleşir).

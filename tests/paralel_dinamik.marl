@@ -1,0 +1,68 @@
+// Paralel döngünün blokları iş parçacıklarına dinamik dağıtılır (bkz.
+// LLVMBackend/DynamicParallelFor.h). Turların maliyeti çok farklı olan
+// döngüler, çok az turlu döngüler ve birikimler sıralı hesapla aynı sonucu
+// vermeli.
+// output: ucgen esit
+// output: histogram esit
+// output: 0 1 2 3 tur: 0 1 3 6
+// output: satirlar esit
+func main() -> void {
+    // Üçgen iş yükü: i. tur i kez döner (son turlar ilklerin binlerce katı).
+    int n = 3000;
+    int64 paralel = 0;
+    parallel for i in 0 .. n {
+        int64 yerel = 0;
+        for j in 0 .. i { yerel = yerel + (i * 3 + j) % 7; }
+        paralel = paralel + yerel;
+    }
+    int64 sirali = 0;
+    for i in 0 .. n {
+        for j in 0 .. i { sirali = sirali + (i * 3 + j) % 7; }
+    }
+    if paralel == sirali { print("ucgen esit"); } else { print("ucgen FARKLI", paralel, sirali); }
+
+    // Histogram: komşu kutulara çok sayıda iş parçacığı aynı anda yazar.
+    matrix<int, 1> h = zeros(16);
+    parallel for i in 0 .. 200000 {
+        int k = (i * 7 + i / 3) % 16;
+        h[k] = h[k] + 1;
+    }
+    matrix<int, 1> hs = zeros(16);
+    for i in 0 .. 200000 {
+        int k = (i * 7 + i / 3) % 16;
+        hs[k] = hs[k] + 1;
+    }
+    int fark = 0;
+    for k in 0 .. 16 { if h[k] != hs[k] { fark = fark + 1; } }
+    if fark == 0 { print("histogram esit"); } else { print("histogram FARKLI", fark); }
+
+    // 0, 1, 2, 3 turlu döngüler.
+    int64 t0 = 0;
+    int64 t1 = 0;
+    int64 t2 = 0;
+    int64 t3 = 0;
+    parallel for i in 0 .. 0 { t0 = t0 + i + 1; }
+    parallel for i in 0 .. 1 { t1 = t1 + i + 1; }
+    parallel for i in 0 .. 2 { t2 = t2 + i + 1; }
+    parallel for i in 0 .. 3 { t3 = t3 + i + 1; }
+    print(0, 1, 2, 3, "tur:", t0, t1, t2, t3);
+
+    // Her tur kendi satırını yazar; satır başına iş farklı.
+    matrix<int> m = zeros(500, 64);
+    parallel for i in 0 .. 500 {
+        for t in 0 .. 64 {
+            int v = 0;
+            for r in 0 .. (i % 50) { v = v + r * t; }
+            m[i, t] = v;
+        }
+    }
+    int yanlis = 0;
+    for i in 0 .. 500 {
+        for t in 0 .. 64 {
+            int v = 0;
+            for r in 0 .. (i % 50) { v = v + r * t; }
+            if m[i, t] != v { yanlis = yanlis + 1; }
+        }
+    }
+    if yanlis == 0 { print("satirlar esit"); } else { print("satirlar FARKLI", yanlis); }
+}

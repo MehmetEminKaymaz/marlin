@@ -7,6 +7,7 @@
 #include "ParallelMatmul.h"
 #include "ListRealloc.h"
 #include "BoundsCheckElim.h"
+#include "DynamicParallelFor.h"
 #include "ParallelAccumulate.h"
 #include "ParallelElementwise.h"
 #include "ReproducibleSum.h"
@@ -423,15 +424,17 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     pm.clear();
 
     // C) Paralel döngüler (scf.parallel) → iş parçacıkları.
-    //    async-parallel-for, yineleme aralığını parçalara böler ve her parçayı
-    //    bir görev olarak iş parçacığı havuzuna verir; sonraki pass'ler bu
-    //    görevleri çalışma zamanı çağrılarına ve LLVM coroutine'lerine indirir.
+    //    Yineleme aralığı iş parçacığı sayısının 16 katı bloğa bölünür;
+    //    iş parçacığı sayısı kadar görev açılır ve her görev sıradaki bloğu
+    //    ortak bir sayaçtan alır (dinamik dağıtım, bkz. DynamicParallelFor.h;
+    //    MLIR'in async-parallel-for'unun değiştirilmiş kopyası). Sonraki
+    //    pass'ler görevleri çalışma zamanı çağrılarına ve LLVM
+    //    coroutine'lerine indirir.
     //    (@GPU fonksiyonlardaki paralel döngüler G1'de GPU'ya ayrıldı; buraya
     //    yalnızca CPU'dakiler gelir.)
     //
     //    Ayarlar:
-    //      * İş parçacığı sayısı çalışırken makineden öğrenilir (-1); pass'in
-    //        varsayılanı sabit 8'dir.
+    //      * İş parçacığı sayısı çalışırken makineden öğrenilir (-1).
     //      * En küçük parça 1 yinelemedir. Pass'in varsayılanı 1000'dir; o
     //        durumda 1000 yinelemeden kısa döngüler hiç bölünmez ve tek iş
     //        parçacığında çalışır. Kullanıcı `parallel` yazdıysa, yineleme
@@ -440,9 +443,7 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     //    paralel döngüler çalışırken sıralı olur; aksi halde havuz işçileri
     //    birbirini bekleyip kilitlenir (bkz. NestedParallel.h).
     pm.addPass(createNestedParallelPass());
-    pm.addPass(mlir::createAsyncParallelForPass(/*asyncDispatch=*/true,
-                                                /*numWorkerThreads=*/-1,
-                                                /*minTaskSize=*/1));
+    pm.addPass(createDynamicParallelForPass(/*numWorkerThreads=*/-1, /*minTaskSize=*/1));
     // Yukarıdaki pass'in ürettiği yardımcı işlemleri (tavana bölme, affine
     // ifadeler) temel işlemlere açar.
     pm.addPass(mlir::arith::createArithExpandOpsPass());

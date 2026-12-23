@@ -177,6 +177,8 @@ set(PROJECT_SOURCES
         LLVMBackend/ListRealloc.h
         LLVMBackend/BoundsCheckElim.cpp
         LLVMBackend/BoundsCheckElim.h
+        LLVMBackend/DynamicParallelFor.cpp
+        LLVMBackend/DynamicParallelFor.h
         LLVMBackend/ParallelAccumulate.cpp
         LLVMBackend/ParallelAccumulate.h
         LLVMBackend/VectorToLLVM.cpp
@@ -248,7 +250,7 @@ set_source_files_properties(LLVMBackend/GpuOffload.cpp LLVMBackend/ParallelMatmu
         LLVMBackend/ParallelElementwise.cpp LLVMBackend/ReproducibleSum.cpp
         LLVMBackend/ListRealloc.cpp LLVMBackend/VectorToLLVM.cpp LLVMBackend/CpuDispatch.cpp
         LLVMBackend/NestedParallel.cpp LLVMBackend/GpuSpirv.cpp LLVMBackend/ParallelAccumulate.cpp
-        LLVMBackend/NativeCodegen.cpp LLVMBackend/BoundsCheckElim.cpp PROPERTIES COMPILE_OPTIONS "${MARLIN_NO_RTTI}")
+        LLVMBackend/NativeCodegen.cpp LLVMBackend/BoundsCheckElim.cpp LLVMBackend/DynamicParallelFor.cpp PROPERTIES COMPILE_OPTIONS "${MARLIN_NO_RTTI}")
 # Dil sunucusu da MLIR'in LSP kütüphanesinin sınıflarını (llvm::ErrorInfo ...)
 # kullanır; aynı sebeple RTTI'siz derlenir. AST'ye dokunan kısmı ayrı bir
 # dosyadadır (Lsp/MarlinCheck.cpp).
