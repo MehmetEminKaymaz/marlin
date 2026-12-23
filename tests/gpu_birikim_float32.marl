@@ -1,0 +1,58 @@
+// float32 birikim GPU'da: sayı değişkenine, küçük hedefe (iş parçacığı
+// kopyası + blok sonucu tek atomik işlemle) ve büyük hedefe (128 elemandan
+// çok: her yinelemede doğrudan atomik). Vulkan'da float32 toplama aygıt
+// destekliyorsa yerel komutla (VK_EXT_shader_atomic_float), desteklemiyorsa
+// karşılaştır-değiştir döngüsüyle yapılır; min / max her zaman döngüyle.
+// Değerler 0.25'in katları ve toplamlar 2^24'ün altında: toplama sırası
+// sonucu değiştirmez.
+// output: 87500.0 1.5 1.75 -2.0
+// output: 0.0 9375.0 21875.0 87500.0
+// output: 100.0 100.0 100000.0
+
+@GPU
+func toplamlar(matrix<float, 1> f) -> matrix<float, 1> {
+    float t = 0.0;
+    float enk = 1000000.0;
+    float enb = -1.0;
+    float eksi = 0.0;
+    parallel for i in 0 .. shape(f, 0) {
+        t = t + f[i];
+        enk = min(enk, f[i] + 1.5);
+        enb = max(f[i], enb);
+        eksi = eksi - 0.25;
+    }
+    matrix<float, 1> r = zeros(4);
+    parallel for i in 0 .. 4 {
+        if i == 0 { r[i] = t; }
+        else if i == 1 { r[i] = enk; }
+        else if i == 2 { r[i] = enb; }
+        else { r[i] = eksi / 12500; }
+    }
+    return r;
+}
+
+@GPU
+func kutular(matrix<float, 1> f, int k) -> matrix<float, 1> {
+    matrix<float, 1> b = zeros(k);
+    parallel for i in 0 .. shape(f, 0) {
+        b[i % k] = b[i % k] + f[i];
+    }
+    return b;
+}
+
+func main() -> void {
+    int n = 100000;
+    matrix<float, 1> f = zeros(n);
+    for i in 0 .. n { f[i] = (i % 8) * 0.25; }
+
+    matrix<float, 1> r = toplamlar(f);
+    print(r[0], r[1], r[2], r[3]);
+
+    matrix<float, 1> b = kutular(f, 8);
+    print(b[0], b[3], b[7], sum(b));
+
+    matrix<float, 1> bir = zeros(n);
+    for i in 0 .. n { bir[i] = 1.0; }
+    matrix<float, 1> h = kutular(bir, 1000);
+    print(h[0], h[999], sum(h));
+}

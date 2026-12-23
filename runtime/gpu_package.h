@@ -8,8 +8,14 @@
 //   bayt 8   u32 ptx_size                     PTX metni (NUL dahil); 0 = yok
 //   bayt 12  u32 spirv_size                   SPIR-V (bayt; 4'ün katı); 0 = yok
 //   bayt 16  u32 table_size                   çekirdek tablosu (NUL dahil)
-//   bayt 20  u32 (ayrılmış, 0)
-//   bayt 24  PTX, ardından SPIR-V, ardından tablo; her biri 4 bayta hizalı
+//   bayt 20  u32 portable_size                taşınabilir SPIR-V (bayt); 0 = yok
+//   bayt 24  PTX, ardından SPIR-V, tablo ve taşınabilir SPIR-V; her biri
+//            4 bayta hizalı
+//
+// Taşınabilir SPIR-V: ana SPIR-V ondalıklı atomik toplamayı aygıtın yerel
+// komutuyla (VK_EXT_shader_atomic_float) yapıyorsa, aynı çekirdeklerin bunu
+// karşılaştır-değiştir döngüsüyle yapan sürümü. Çalışma zamanı aygıt yerel
+// komutu desteklemiyorsa onu yükler (çekirdek tablosu ikisinde de aynıdır).
 //
 // Sayılar küçük sonludur (bütün hedefler).
 //
@@ -47,5 +53,7 @@
 #define MARLIN_GPU_NO_CUDA 32u        // PTX üretilemedi (CUDA araç takımı yok)
 #define MARLIN_GPU_NEEDS_SM60 64u     // CUDA: hesaplama yeteneği 6.0+ (Pascal ve sonrası);
                                       // float64 atomik toplama (paralel döngüde birikim)
+#define MARLIN_GPU_NEEDS_INT64_ATOMICS 128u // Vulkan: shaderBufferInt64Atomics (64 bitlik
+                                            // birikim; float64 karşılaştır-değiştir döngüsü)
 
 #endif // MARLIN_GPU_PACKAGE_H

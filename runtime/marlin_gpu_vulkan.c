@@ -209,6 +209,9 @@ static struct {
     VkPhysicalDeviceMemoryProperties memory;
     uint32_t supported;
     int dispatchBase;
+    int instance11;        // örnek Vulkan 1.1 ile açıldı (vkGetPhysicalDeviceFeatures2)
+    int atomicFloat32Add;  // yerel ondalıklı atomik toplama (VK_EXT_shader_atomic_float)
+    int atomicFloat64Add;
 
     mr_mutex lock;
     VkCommandPool commandPool;
@@ -450,6 +453,7 @@ static int create_instance(void) {
     app.pApplicationName = "marlin";
     app.pEngineName = "marlin";
     app.apiVersion = version >= VK_API_VERSION_1_1 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_0;
+    g.instance11 = app.apiVersion >= VK_API_VERSION_1_1;
     VkInstanceCreateInfo info = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     info.flags = flags;
     info.pApplicationInfo = &app;
@@ -488,6 +492,14 @@ static int pick_device(void) {
     return best >= 0;
 }
 
+// Ortam değişkeni "1" mi (testler için özellik kapatma anahtarları).
+static int env_is_one(const char* name) {
+    char* value = mr_getenv(name);
+    const int one = value && strcmp(value, "1") == 0;
+    free(value);
+    return one;
+}
+
 static int create_device(void) {
     VkPhysicalDeviceFeatures features;
     vk.GetPhysicalDeviceFeatures(g.physical, &features);
@@ -514,7 +526,7 @@ static int create_device(void) {
     vk.EnumerateDeviceExtensionProperties(g.physical, NULL, &count, NULL);
     VkExtensionProperties* available = calloc(count ? count : 1, sizeof *available);
     vk.EnumerateDeviceExtensionProperties(g.physical, NULL, &count, available);
-    const char* extensions[2];
+    const char* extensions[4];
     uint32_t extensionCount = 0;
     // SPIR-V çekirdekleri StorageBuffer sınıfını kullanır (Vulkan 1.1'de çekirdek).
     if (has_extension(available, count, "VK_KHR_storage_buffer_storage_class"))
@@ -522,7 +534,62 @@ static int create_device(void) {
     // Taşınabilirlik aygıtı (MoltenVK) bu eki listeliyorsa açılması zorunludur.
     if (has_extension(available, count, "VK_KHR_portability_subset"))
         extensions[extensionCount++] = "VK_KHR_portability_subset";
+
+    // Atomik işlemler (paralel döngüde birikim): 64 bitlik tamsayı
+    // (VK_KHR_shader_atomic_int64) ve yerel ondalıklı toplama
+    // (VK_EXT_shader_atomic_float). İkisi de isteğe bağlıdır: 64 bitlik
+    // birikimli çekirdek bu özellik yoksa CPU'da çalışır; ondalıklı toplama
+    // yerel komut yoksa paketin taşınabilir SPIR-V'siyle yapılır (gpu_package.h).
+    // Özellikler vkGetPhysicalDeviceFeatures2 ile sorulur (Vulkan 1.1).
+    const int int64Extension = has_extension(available, count, "VK_KHR_shader_atomic_int64");
+    const int floatExtension = has_extension(available, count, "VK_EXT_shader_atomic_float");
     free(available);
+    VkPhysicalDeviceShaderAtomicInt64Features int64Atomics = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES};
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT floatAtomics = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    PFN_vkGetPhysicalDeviceFeatures2 getFeatures2 = NULL;
+    if (g.instance11 && g.properties.apiVersion >= VK_API_VERSION_1_1)
+        getFeatures2 = (PFN_vkGetPhysicalDeviceFeatures2)vk.GetInstanceProcAddr(g.instance,
+                                                                              "vkGetPhysicalDeviceFeatures2");
+    if (getFeatures2 && (int64Extension || floatExtension)) {
+        VkPhysicalDeviceFeatures2 query = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        void** tail = &query.pNext;
+        if (int64Extension) *tail = &int64Atomics, tail = &int64Atomics.pNext;
+        if (floatExtension) *tail = &floatAtomics, tail = &floatAtomics.pNext;
+        getFeatures2(g.physical, &query);
+    }
+    // Testler için: aygıtı bu özellikler yokmuş gibi say.
+    if (env_is_one("MARLIN_VULKAN_NO_INT64_ATOMICS")) int64Atomics.shaderBufferInt64Atomics = VK_FALSE;
+    if (env_is_one("MARLIN_VULKAN_NO_ATOMIC_FLOAT")) {
+        floatAtomics.shaderBufferFloat32AtomicAdd = VK_FALSE;
+        floatAtomics.shaderBufferFloat64AtomicAdd = VK_FALSE;
+    }
+    if (!features.shaderInt64) int64Atomics.shaderBufferInt64Atomics = VK_FALSE;
+    if (!features.shaderFloat64) floatAtomics.shaderBufferFloat64AtomicAdd = VK_FALSE;
+
+    // Yalnızca kullanılacaklar açılır.
+    VkPhysicalDeviceShaderAtomicInt64Features int64Enabled = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES};
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT floatEnabled = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    const void* chain = NULL;
+    if (int64Atomics.shaderBufferInt64Atomics) {
+        int64Enabled.shaderBufferInt64Atomics = VK_TRUE;
+        int64Enabled.pNext = (void*)chain;
+        chain = &int64Enabled;
+        extensions[extensionCount++] = "VK_KHR_shader_atomic_int64";
+        g.supported |= MARLIN_GPU_NEEDS_INT64_ATOMICS;
+    }
+    if (floatAtomics.shaderBufferFloat32AtomicAdd || floatAtomics.shaderBufferFloat64AtomicAdd) {
+        floatEnabled.shaderBufferFloat32AtomicAdd = floatAtomics.shaderBufferFloat32AtomicAdd;
+        floatEnabled.shaderBufferFloat64AtomicAdd = floatAtomics.shaderBufferFloat64AtomicAdd;
+        floatEnabled.pNext = (void*)chain;
+        chain = &floatEnabled;
+        extensions[extensionCount++] = "VK_EXT_shader_atomic_float";
+        g.atomicFloat32Add = floatAtomics.shaderBufferFloat32AtomicAdd != VK_FALSE;
+        g.atomicFloat64Add = floatAtomics.shaderBufferFloat64AtomicAdd != VK_FALSE;
+    }
 
     const float priority = 1.0f;
     VkDeviceQueueCreateInfo queue = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -530,6 +597,7 @@ static int create_device(void) {
     queue.queueCount = 1;
     queue.pQueuePriorities = &priority;
     VkDeviceCreateInfo info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    info.pNext = chain;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue;
     info.enabledExtensionCount = extensionCount;
@@ -859,6 +927,38 @@ static Kernel* parse_kernel(const char* line, const char* end) {
     return kernel;
 }
 
+// SPIR-V modülünün istediği yeteneklerden aygıtın karşılayamadığı yerel
+// ondalıklı atomik toplama var mı? (Modül OpCapability komutlarıyla başlar:
+// 5 sözcüklük başlıktan sonra; programdaki kopya hizasız olabilir.)
+static int needs_missing_float_atomics(const unsigned char* code, size_t size) {
+    enum { OP_CAPABILITY = 17, CAP_ATOMIC_FLOAT32_ADD = 6033, CAP_ATOMIC_FLOAT64_ADD = 6034 };
+    size_t at = 5 * 4;
+    while (at + 8 <= size) {
+        uint32_t word, capability;
+        memcpy(&word, code + at, 4);
+        if ((word & 0xffffu) != OP_CAPABILITY) break;
+        memcpy(&capability, code + at + 4, 4);
+        if (capability == CAP_ATOMIC_FLOAT32_ADD && !g.atomicFloat32Add) return 1;
+        if (capability == CAP_ATOMIC_FLOAT64_ADD && !g.atomicFloat64Add) return 1;
+        const size_t words = word >> 16;
+        if (words == 0) break;
+        at += words * 4;
+    }
+    return 0;
+}
+
+// MARLIN_GPU_REPORT: ondalıklı birikimin hangi yolla yapıldığı (bir kez).
+static void report_float_atomics(int portable) {
+    static int reported[2];
+    if (__atomic_exchange_n(&reported[portable], 1, __ATOMIC_ACQ_REL)) return;
+    char* wanted = mr_getenv("MARLIN_GPU_REPORT");
+    const int show = wanted && strcmp(wanted, "0") != 0;
+    free(wanted);
+    if (show)
+        fprintf(stderr, "marlin gpu: vulkan ondalikli atomik toplama: %s\n",
+                portable ? "karsilastir-degistir dongusu" : "yerel komut");
+}
+
 void* vk_module_load(const void* key, const MarlinGpuPackage* package) {
     mr_mutex_lock(&g.lock);
     for (Module* m = g.modules; m; m = m->next) {
@@ -875,12 +975,21 @@ void* vk_module_load(const void* key, const MarlinGpuPackage* package) {
     if (!module) marlin_rt_panic("bellek yetersiz");
     module->key = key;
 
+    // Aygıt yerel ondalıklı atomik toplamayı yapamıyorsa taşınabilir sürüm.
+    const unsigned char* spirv = package->spirv;
+    size_t spirvSize = package->spirv_size;
+    if (package->spirv_portable_size) {
+        const int portable = needs_missing_float_atomics(spirv, spirvSize);
+        if (portable) spirv = package->spirv_portable, spirvSize = package->spirv_portable_size;
+        report_float_atomics(portable);
+    }
+
     // SPIR-V sözcükleri 4 bayta hizalı olmalı; programdaki kopya öyle olmayabilir.
-    uint32_t* code = malloc(package->spirv_size);
+    uint32_t* code = malloc(spirvSize);
     if (!code) marlin_rt_panic("bellek yetersiz");
-    memcpy(code, package->spirv, package->spirv_size);
+    memcpy(code, spirv, spirvSize);
     VkShaderModuleCreateInfo info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    info.codeSize = package->spirv_size;
+    info.codeSize = spirvSize;
     info.pCode = code;
     CHECK(vk.CreateShaderModule(g.device, &info, NULL, &module->shader));
     free(code);

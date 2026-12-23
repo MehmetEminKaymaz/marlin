@@ -10,6 +10,7 @@
 #include "mlir/Conversion/UBToSPIRV/UBToSPIRV.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/Transforms/CFGToSCF.h"
 #include "mlir/Conversion/FuncToSPIRV/FuncToSPIRV.h"
 #include "mlir/Conversion/GPUToSPIRV/GPUToSPIRV.h"
@@ -92,8 +93,56 @@ Value linearIndex(OpBuilder& b, Location loc, const FlatMemref& flat, ValueRange
     return index;
 }
 
+// ONDALIKLI ATOMİK İŞLEM (paralel döngüde birikim: toplam = toplam + x[i],
+// fmin = min(fmin, x[i]))
+//
+// SPIR-V'de ondalıklı toplama tek komut olarak yalnızca bir eklentiyle var
+// (SPV_EXT_shader_atomic_float_add; Vulkan'da VK_EXT_shader_atomic_float,
+// aygıta göre f32 ve/veya f64). min/max'ın komutu MLIR 19'da yok. Bu yüzden
+// iki yol vardır:
+//   * yerel: toplama spirv.EXT.AtomicFAdd olur (FloatAtomics::Native);
+//   * taşınabilir: karşılaştır-değiştir döngüsü. Değerin bitleri tamsayı
+//     olarak okunur, yeni değer hesaplanır, adreste hâlâ eski bitler varsa
+//     yenileri yazılır (spirv.AtomicCompareExchange); yoksa okunan bitlerle
+//     yeniden denenir. Her Vulkan aygıtında çalışır (f64 için 64 bitlik
+//     tamsayı atomik işlemi gerekir: Int64Atomics).
+// SPIR-V'nin mantıksal adreslemesinde işaretçi başka tipe çevrilemez;
+// karşılaştır-değiştir tamsayı işaretçisi ister. Bu yüzden döngünün
+// kullanıldığı tampon (bağlama) baştan aynı genişlikte tamsayı dizisi
+// olarak bildirilir; okuma ve yazmalar bitleri ondalığa / ondalıktan çevirir.
+// Toplama yapan modül iki kez derlenir (yerel ve taşınabilir); çalışma
+// zamanı aygıtın desteğine göre birini seçer (runtime/marlin_gpu_vulkan.c).
+enum class FloatAtomics { Native, Portable };
+
+// Bu memref'e yapılan ondalıklı birikim karşılaştır-değiştir döngüsüyle mi
+// (tampon tamsayı dizisi olarak bildirilir)?
+bool needsIntegerView(Value memref, FloatAtomics mode) {
+    for (Operation* user : memref.getUsers()) {
+        auto update = mlir::dyn_cast<memref::AtomicRMWOp>(user);
+        if (!update || update.getMemref() != memref || !mlir::isa<FloatType>(update.getType())) continue;
+        if (mode == FloatAtomics::Portable || update.getKind() != arith::AtomicRMWKind::addf) return true;
+    }
+    return false;
+}
+
+Type integerOfSameWidth(Type type) {
+    if (auto vector = mlir::dyn_cast<VectorType>(type))
+        return VectorType::get(vector.getShape(), integerOfSameWidth(vector.getElementType()));
+    return IntegerType::get(type.getContext(), type.getIntOrFloatBitWidth());
+}
+
 // Eski memref parametresinin bütün kullanımlarını düz tampona çevirir.
-LogicalResult rewriteMemrefUses(Value old, const FlatMemref& flat, std::string& error) {
+// `integerView`: tampon aynı genişlikte tamsayı dizisidir (yukarıya bakın);
+// ondalıklı değerler okunurken / yazılırken bitleri çevrilir.
+LogicalResult rewriteMemrefUses(Value old, const FlatMemref& flat, bool integerView, std::string& error) {
+    auto toBuffer = [&](OpBuilder& b, Location loc, Value value) -> Value {
+        if (!integerView) return value;
+        return b.create<arith::BitcastOp>(loc, integerOfSameWidth(value.getType()), value);
+    };
+    auto fromBuffer = [&](OpBuilder& b, Location loc, Value value, Type type) -> Value {
+        if (!integerView) return value;
+        return b.create<arith::BitcastOp>(loc, type, value);
+    };
     for (OpOperand& use : llvm::make_early_inc_range(old.getUses())) {
         Operation* user = use.getOwner();
         OpBuilder b(user);
@@ -101,12 +150,28 @@ LogicalResult rewriteMemrefUses(Value old, const FlatMemref& flat, std::string& 
         if (auto load = mlir::dyn_cast<memref::LoadOp>(user)) {
             Value index = linearIndex(b, loc, flat, load.getIndices());
             Value value = b.create<memref::LoadOp>(loc, flat.buffer, ValueRange{index});
-            load.getResult().replaceAllUsesWith(value);
+            load.getResult().replaceAllUsesWith(fromBuffer(b, loc, value, load.getType()));
             load.erase();
         } else if (auto store = mlir::dyn_cast<memref::StoreOp>(user); store && store.getMemRef() == old) {
             Value index = linearIndex(b, loc, flat, store.getIndices());
-            b.create<memref::StoreOp>(loc, store.getValue(), flat.buffer, ValueRange{index});
+            b.create<memref::StoreOp>(loc, toBuffer(b, loc, store.getValue()), flat.buffer, ValueRange{index});
             store.erase();
+        } else if (auto update = mlir::dyn_cast<memref::AtomicRMWOp>(user);
+                   update && update.getMemref() == old && integerView && mlir::isa<FloatType>(update.getType())) {
+            // Karşılaştır-değiştir döngüsü: generic_atomic_rmw'nin gövdesi eski
+            // bitlerden yenilerini hesaplar (SPIR-V'ye çevirisi aşağıda,
+            // CompareExchangeLoop). Birikimin sonucu kullanılmaz (GpuOffload).
+            if (!update.getResult().use_empty()) {
+                error = "ondalikli birikimin sonucu kullaniliyor";
+                return failure();
+            }
+            Value index = linearIndex(b, loc, flat, update.getIndices());
+            auto loop = b.create<memref::GenericAtomicRMWOp>(loc, flat.buffer, ValueRange{index});
+            OpBuilder body = OpBuilder::atBlockEnd(loop.getBody());
+            Value current = body.create<arith::BitcastOp>(loc, update.getType(), loop.getCurrentValue());
+            Value next = arith::getReductionOp(update.getKind(), body, loc, current, update.getValue());
+            body.create<memref::AtomicYieldOp>(loc, body.create<arith::BitcastOp>(loc, loop.getCurrentValue().getType(), next));
+            update.erase();
         } else if (auto dim = mlir::dyn_cast<memref::DimOp>(user)) {
             std::optional<int64_t> axis = dim.getConstantIndex();
             if (!axis || *axis < 0 || *axis >= static_cast<int64_t>(flat.sizes.size())) {
@@ -116,8 +181,8 @@ LogicalResult rewriteMemrefUses(Value old, const FlatMemref& flat, std::string& 
             dim.getResult().replaceAllUsesWith(flat.sizes[*axis]);
             dim.erase();
         } else if (auto update = mlir::dyn_cast<memref::AtomicRMWOp>(user); update && update.getMemref() == old) {
-            // Birikim (paralel döngüde x = x + e). Tamsayılarınki SPIR-V'ye
-            // çevrilir; ondalıklı atomik işlem çevrilemez, çekirdek CPU'ya düşer.
+            // Birikim (paralel döngüde x = x + e): tamsayılar ve yerel yoldaki
+            // ondalıklı toplama (FloatAtomicAdd, aşağıda).
             Value index = linearIndex(b, loc, flat, update.getIndices());
             Value result = b.create<memref::AtomicRMWOp>(loc, update.getKind(), update.getValue(), flat.buffer,
                                                          ValueRange{index});
@@ -125,12 +190,13 @@ LogicalResult rewriteMemrefUses(Value old, const FlatMemref& flat, std::string& 
             update.erase();
         } else if (auto load = mlir::dyn_cast<vector::LoadOp>(user)) {
             Value index = linearIndex(b, loc, flat, load.getIndices());
-            Value value = b.create<vector::LoadOp>(loc, load.getVectorType(), flat.buffer, ValueRange{index});
-            load.getResult().replaceAllUsesWith(value);
+            const Type type = integerView ? integerOfSameWidth(load.getVectorType()) : Type(load.getVectorType());
+            Value value = b.create<vector::LoadOp>(loc, mlir::cast<VectorType>(type), flat.buffer, ValueRange{index});
+            load.getResult().replaceAllUsesWith(fromBuffer(b, loc, value, load.getVectorType()));
             load.erase();
         } else if (auto store = mlir::dyn_cast<vector::StoreOp>(user); store && store.getBase() == old) {
             Value index = linearIndex(b, loc, flat, store.getIndices());
-            b.create<vector::StoreOp>(loc, store.getValueToStore(), flat.buffer, ValueRange{index});
+            b.create<vector::StoreOp>(loc, toBuffer(b, loc, store.getValueToStore()), flat.buffer, ValueRange{index});
             store.erase();
         } else {
             error = "memref parametresinin desteklenmeyen kullanimi: " + user->getName().getStringRef().str();
@@ -142,7 +208,8 @@ LogicalResult rewriteMemrefUses(Value old, const FlatMemref& flat, std::string& 
 
 // Çekirdeği Vulkan'ın parametre modeline uydurur (bkz. GpuSpirv.h) ve
 // tablodaki satırını yazar.
-LogicalResult prepareKernel(gpu::GPUFuncOp kernel, GpuKernelPackage& package, std::string& error) {
+LogicalResult prepareKernel(gpu::GPUFuncOp kernel, FloatAtomics mode, GpuKernelPackage& package,
+                            std::string& error) {
     MLIRContext* context = kernel.getContext();
     const Location loc = kernel.getLoc();
     auto storage = [&](spirv::StorageClass c) { return spirv::StorageClassAttr::get(context, c); };
@@ -168,14 +235,17 @@ LogicalResult prepareKernel(gpu::GPUFuncOp kernel, GpuKernelPackage& package, st
     };
     SmallVector<Type, 8> inputs{bufferOf(IntegerType::get(context, 64))};
     std::string line = kernel.getName().str() + " " + std::to_string(type.getNumInputs());
-    for (Type input : type.getInputs()) {
+    Block& entry = kernel.getBody().front();
+    llvm::SmallVector<bool, 8> integerView(type.getNumInputs(), false);
+    for (auto [i, input] : llvm::enumerate(type.getInputs())) {
         if (auto memref = mlir::dyn_cast<MemRefType>(input)) {
             const Type element = memref.getElementType();
             if (!storableElement(element)) {
                 error = "tampon eleman tipi desteklenmiyor";
                 return failure();
             }
-            inputs.push_back(bufferOf(element));
+            integerView[i] = needsIntegerView(entry.getArgument(i), mode);
+            inputs.push_back(bufferOf(integerView[i] ? integerOfSameWidth(element) : element));
             line += " m" + std::to_string(memref.getRank()) + "x" + std::to_string(scalarBytes(element));
         } else {
             const unsigned bytes = scalarBytes(input);
@@ -198,7 +268,6 @@ LogicalResult prepareKernel(gpu::GPUFuncOp kernel, GpuKernelPackage& package, st
                                spirv::getInterfaceVarABIAttr(0, i, std::nullopt, context));
 
     // Girişte: yuvalar okunur, eski parametrelerin yerine geçer.
-    Block& entry = kernel.getBody().front();
     Block& newEntry = replacement.getBody().front();
     OpBuilder b = OpBuilder::atBlockBegin(&newEntry);
     Value slots = newEntry.getArgument(0);
@@ -209,7 +278,12 @@ LogicalResult prepareKernel(gpu::GPUFuncOp kernel, GpuKernelPackage& package, st
     };
     auto readIndex = [&]() -> Value { return b.create<arith::IndexCastOp>(loc, b.getIndexType(), readSlot()); };
 
-    SmallVector<std::pair<Value, FlatMemref>, 4> memrefs;
+    struct FlatParameter {
+        Value old;
+        FlatMemref flat;
+        bool integerView;
+    };
+    SmallVector<FlatParameter, 4> memrefs;
     for (unsigned i = 0; i < type.getNumInputs(); ++i) {
         Value old = entry.getArgument(i);
         if (auto memref = mlir::dyn_cast<MemRefType>(old.getType())) {
@@ -218,7 +292,7 @@ LogicalResult prepareKernel(gpu::GPUFuncOp kernel, GpuKernelPackage& package, st
             flat.offset = readIndex();
             for (int64_t d = 0; d < memref.getRank(); ++d) flat.sizes.push_back(readIndex());
             for (int64_t d = 0; d < memref.getRank(); ++d) flat.strides.push_back(readIndex());
-            memrefs.push_back({old, flat});
+            memrefs.push_back({old, flat, integerView[i]});
         } else {
             old.replaceAllUsesWith(fromSlot(b, loc, readSlot(), old.getType()));
         }
@@ -244,8 +318,8 @@ LogicalResult prepareKernel(gpu::GPUFuncOp kernel, GpuKernelPackage& package, st
     Region& to = replacement.getBody();
     to.getBlocks().splice(to.end(), from.getBlocks(), std::next(from.begin()), from.end());
 
-    for (auto& [old, flat] : memrefs)
-        if (failed(rewriteMemrefUses(old, flat, error))) return failure();
+    for (FlatParameter& parameter : memrefs)
+        if (failed(rewriteMemrefUses(parameter.old, parameter.flat, parameter.integerView, error))) return failure();
 
     kernel.erase();
     package.table += line + "\n";
@@ -302,10 +376,91 @@ void guardEmptyLoops(gpu::GPUModuleOp module) {
 // çalışma zamanı onları aygıtın özellikleriyle karşılaştırır.
 spirv::TargetEnvAttr vulkanTarget(MLIRContext* context) {
     auto triple = spirv::VerCapExtAttr::get(
-        spirv::Version::V_1_3, {spirv::Capability::Shader, spirv::Capability::Int64, spirv::Capability::Float64},
-        {spirv::Extension::SPV_KHR_storage_buffer_storage_class}, context);
+        spirv::Version::V_1_3,
+        {spirv::Capability::Shader, spirv::Capability::Int64, spirv::Capability::Float64,
+         spirv::Capability::Int64Atomics, spirv::Capability::AtomicFloat32AddEXT,
+         spirv::Capability::AtomicFloat64AddEXT},
+        {spirv::Extension::SPV_KHR_storage_buffer_storage_class, spirv::Extension::SPV_EXT_shader_atomic_float_add},
+        context);
     return spirv::TargetEnvAttr::get(triple, spirv::getDefaultResourceLimits(context), spirv::ClientAPI::Vulkan);
 }
+
+// Yerel yol: ondalıklı atomik toplama → spirv.EXT.AtomicFAdd. Sıralama
+// istenmez (Relaxed): birikimin sonucu çekirdek bittikten sonra okunur.
+struct FloatAtomicAdd final : OpConversionPattern<memref::AtomicRMWOp> {
+    using OpConversionPattern::OpConversionPattern;
+    LogicalResult matchAndRewrite(memref::AtomicRMWOp op, OpAdaptor adaptor,
+                                  ConversionPatternRewriter& rewriter) const override {
+        if (op.getKind() != arith::AtomicRMWKind::addf || !mlir::isa<FloatType>(op.getType())) return failure();
+        if (!op.getResult().use_empty()) return rewriter.notifyMatchFailure(op, "sonuc kullaniliyor");
+        const auto& converter = *getTypeConverter<SPIRVTypeConverter>();
+        const Type type = converter.convertType(op.getType());
+        Value pointer = spirv::getElementPtr(converter, op.getMemRefType(), adaptor.getMemref(),
+                                             adaptor.getIndices(), op.getLoc(), rewriter);
+        if (!type || !pointer) return failure();
+        rewriter.replaceOpWithNewOp<spirv::EXTAtomicFAddOp>(op, type, pointer, spirv::Scope::Device,
+                                                            spirv::MemorySemantics::None, adaptor.getValue());
+        return success();
+    }
+};
+
+// Taşınabilir yol: memref.generic_atomic_rmw (tamsayı tampon) → karşılaştır-
+// değiştir döngüsü (bkz. rewriteMemrefUses):
+//
+//   %ilk = spirv.Load %adres
+//   spirv.mlir.loop {
+//     spirv.Branch ^bas(%ilk)
+//   ^bas(%eski):                       // gövde: %yeni = f(%eski)
+//     %gorulen = spirv.AtomicCompareExchange <Device> %adres, %yeni, %eski
+//     spirv.BranchConditional (%gorulen == %eski), ^cikis, ^devam
+//   ^devam:
+//     spirv.Branch ^bas(%gorulen)      // başkası araya girdi: onun değeriyle
+//   ^cikis:
+//     spirv.mlir.merge
+//   }
+struct CompareExchangeLoop final : OpConversionPattern<memref::GenericAtomicRMWOp> {
+    using OpConversionPattern::OpConversionPattern;
+    LogicalResult matchAndRewrite(memref::GenericAtomicRMWOp op, OpAdaptor adaptor,
+                                  ConversionPatternRewriter& rewriter) const override {
+        if (!op.getResult().use_empty()) return rewriter.notifyMatchFailure(op, "sonuc kullaniliyor");
+        const auto& converter = *getTypeConverter<SPIRVTypeConverter>();
+        const Location loc = op.getLoc();
+        const Type bits = converter.convertType(op.getMemref().getType().getElementType());
+        if (!bits || !mlir::isa<IntegerType>(bits)) return failure();
+        Value pointer = spirv::getElementPtr(converter, op.getMemref().getType(), adaptor.getMemref(),
+                                             adaptor.getIndices(), loc, rewriter);
+        if (!pointer) return failure();
+
+        Value initial = rewriter.create<spirv::LoadOp>(loc, pointer);
+        auto loop = rewriter.create<spirv::LoopOp>(loc, spirv::LoopControl::None);
+        loop.addEntryAndMergeBlock(rewriter);
+        Block* merge = loop.getMergeBlock();
+        Block* header = rewriter.createBlock(merge, {bits}, {loc});
+        Block* next = rewriter.createBlock(merge);
+
+        rewriter.setInsertionPointToEnd(loop.getEntryBlock());
+        rewriter.create<spirv::BranchOp>(loc, header, ValueRange{initial});
+
+        rewriter.setInsertionPointToEnd(header);
+        Value old = header->getArgument(0);
+        IRMapping mapping;
+        mapping.map(op.getCurrentValue(), old);
+        Block& body = op.getAtomicBody().front();
+        for (Operation& inner : body.without_terminator()) rewriter.clone(inner, mapping);
+        auto yield = mlir::cast<memref::AtomicYieldOp>(body.getTerminator());
+        Value desired = mapping.lookupOrDefault(yield.getResult());
+        Value seen = rewriter.create<spirv::AtomicCompareExchangeOp>(
+            loc, bits, pointer, spirv::Scope::Device, spirv::MemorySemantics::None, spirv::MemorySemantics::None,
+            desired, old);
+        Value done = rewriter.create<spirv::IEqualOp>(loc, seen, old);
+        rewriter.create<spirv::BranchConditionalOp>(loc, done, merge, ValueRange{}, next, ValueRange{});
+
+        rewriter.setInsertionPointToEnd(next);
+        rewriter.create<spirv::BranchOp>(loc, header, ValueRange{seen});
+        rewriter.eraseOp(op);
+        return success();
+    }
+};
 
 // gpu.module (kopyası) → spirv.module. MLIR'in convert-gpu-to-spirv pass'iyle
 // aynı desenler, artı matematik (GLSL komutları). Yapısız akış (cf) bilerek
@@ -332,7 +487,50 @@ LogicalResult convertToSpirv(gpu::GPUModuleOp module) {
     populateBuiltinFuncToSPIRVPatterns(converter, patterns);
     populateVectorToSPIRVPatterns(converter, patterns);
     ub::populateUBToSPIRVConversionPatterns(converter, patterns); // (liftControlFlow'un ub.poison'ları)
+    // Ondalıklı birikim (yukarıda); MLIR'in tamsayı atomik desenlerinden önce.
+    patterns.add<FloatAtomicAdd, CompareExchangeLoop>(converter, context, /*benefit=*/2);
     return applyFullConversion(module.getOperation(), *target, std::move(patterns));
+}
+
+// Atomik işlemlerin yetenekleri. spirv-update-vce onları tiplerden çıkarmaz:
+// 64 bitlik tamsayı atomik işlemi Int64Atomics ister (önceden bildirilmeden
+// yazılıyordu: lavapipe ve NVIDIA kabul ediyor, katı sürücüler reddedebilir);
+// spirv.EXT.AtomicFAdd'in yeteneği tipin genişliğidir (update-vce üçünden
+// ilkini seçer). Liste burada modülün gerçekten kullandıklarıyla yeniden kurulur.
+void fixAtomicCapabilities(spirv::ModuleOp module) {
+    std::optional<spirv::VerCapExtAttr> triple = module.getVceTriple();
+    if (!triple) return;
+    bool int64Atomics = false, float32Add = false, float64Add = false;
+    module.walk([&](Operation* op) {
+        const llvm::StringRef name = op->getName().getStringRef();
+        if (!name.starts_with("spirv.Atomic") && !name.starts_with("spirv.EXT.Atomic")) return;
+        for (Type type : op->getResultTypes()) {
+            const unsigned width = type.isIntOrFloat() ? type.getIntOrFloatBitWidth() : 0;
+            if (mlir::isa<spirv::EXTAtomicFAddOp>(op)) (width == 64 ? float64Add : float32Add) = true;
+            else if (width == 64) int64Atomics = true;
+        }
+    });
+    llvm::SmallVector<spirv::Capability, 8> capabilities;
+    for (spirv::Capability capability : triple->getCapabilities()) {
+        switch (capability) {
+        case spirv::Capability::Int64Atomics:
+        case spirv::Capability::AtomicFloat16AddEXT:
+        case spirv::Capability::AtomicFloat32AddEXT:
+        case spirv::Capability::AtomicFloat64AddEXT:
+            break;
+        default:
+            capabilities.push_back(capability);
+        }
+    }
+    if (int64Atomics) capabilities.push_back(spirv::Capability::Int64Atomics);
+    if (float32Add) capabilities.push_back(spirv::Capability::AtomicFloat32AddEXT);
+    if (float64Add) capabilities.push_back(spirv::Capability::AtomicFloat64AddEXT);
+    llvm::SmallVector<spirv::Extension, 4> extensions;
+    for (spirv::Extension extension : triple->getExtensions())
+        if (extension != spirv::Extension::SPV_EXT_shader_atomic_float_add) extensions.push_back(extension);
+    if (float32Add || float64Add) extensions.push_back(spirv::Extension::SPV_EXT_shader_atomic_float_add);
+    module.setVceTripleAttr(
+        spirv::VerCapExtAttr::get(triple->getVersion(), capabilities, extensions, module.getContext()));
 }
 
 // SPIR-V'nin istediği yetenekler → çalışma zamanının denetleyeceği bitler.
@@ -343,12 +541,19 @@ LogicalResult requirementsOf(spirv::ModuleOp module, uint32_t& requirements, std
         switch (capability) {
         case spirv::Capability::Shader:
         case spirv::Capability::Matrix:
+        // Yerel ondalıklı toplama: aygıt desteklemiyorsa çalışma zamanı
+        // paketin taşınabilir SPIR-V'sini seçer (bit gerekmez).
+        case spirv::Capability::AtomicFloat32AddEXT:
+        case spirv::Capability::AtomicFloat64AddEXT:
             break;
         case spirv::Capability::Float64:
             requirements |= MARLIN_GPU_NEEDS_FLOAT64;
             break;
         case spirv::Capability::Int64:
             requirements |= MARLIN_GPU_NEEDS_INT64;
+            break;
+        case spirv::Capability::Int64Atomics:
+            requirements |= MARLIN_GPU_NEEDS_INT64_ATOMICS;
             break;
         default:
             error = "beklenmeyen SPIR-V yetenegi: " + spirv::stringifyCapability(capability).str();
@@ -358,14 +563,16 @@ LogicalResult requirementsOf(spirv::ModuleOp module, uint32_t& requirements, std
     return success();
 }
 
-LogicalResult compileModule(gpu::GPUModuleOp copy, ModuleOp scratch, GpuKernelPackage& package,
+// gpu.module'ün kopyasını SPIR-V'ye derler: sözcükler package.spirv'e,
+// tablo ve gereksinimler package'a.
+LogicalResult compileModule(gpu::GPUModuleOp copy, ModuleOp scratch, FloatAtomics mode, GpuKernelPackage& package,
                             std::string& error) {
     MLIRContext* context = copy.getContext();
     llvm::SmallVector<gpu::GPUFuncOp, 2> kernels;
     for (auto function : copy.getOps<gpu::GPUFuncOp>())
         if (function.isKernel()) kernels.push_back(function);
     for (gpu::GPUFuncOp kernel : kernels)
-        if (failed(prepareKernel(kernel, package, error))) return failure();
+        if (failed(prepareKernel(kernel, mode, package, error))) return failure();
 
     // Çekirdek dışındaki fonksiyonların yerel değişkenleri de Function sınıfına.
     copy.walk([&](memref::AllocaOp alloca) {
@@ -408,6 +615,7 @@ LogicalResult compileModule(gpu::GPUModuleOp copy, ModuleOp scratch, GpuKernelPa
         error = "spirv.module olusmadi";
         return failure();
     }
+    fixAtomicCapabilities(result);
     if (failed(requirementsOf(result, package.requirements, error))) return failure();
     llvm::SmallVector<uint32_t, 0> words;
     if (failed(spirv::serialize(result, words))) return failure();
@@ -433,13 +641,24 @@ std::string encodePackage(llvm::StringRef ptx, const GpuKernelPackage& package) 
     appendU32(out, static_cast<uint32_t>(ptxText.size()));
     appendU32(out, static_cast<uint32_t>(package.spirv.size() * 4));
     appendU32(out, static_cast<uint32_t>(table.size()));
-    appendU32(out, 0);
+    appendU32(out, static_cast<uint32_t>(package.spirvPortable.size() * 4));
     out += ptxText;
     padTo4(out);
     for (uint32_t word : package.spirv) appendU32(out, word);
     out += table;
     padTo4(out);
+    for (uint32_t word : package.spirvPortable) appendU32(out, word);
     return out;
+}
+
+// SPIR-V'yi dosyaya (MARLIN_DEBUG_SPIRV_DIR: spirv-val ile denetlemek için).
+void dumpSpirv(const char* directory, llvm::StringRef name, const std::vector<uint32_t>& words) {
+    if (!directory || words.empty()) return;
+    const std::string path = std::string(directory) + "/" + name.str() + ".spv";
+    std::error_code ec;
+    llvm::raw_fd_ostream file(path, ec);
+    if (ec) return;
+    file.write(reinterpret_cast<const char*>(words.data()), words.size() * 4);
 }
 
 } // namespace
@@ -448,40 +667,76 @@ GpuPackages buildGpuPackages(mlir::ModuleOp module, bool noCuda) {
     MLIRContext* context = module.getContext();
     context->getOrLoadDialect<spirv::SPIRVDialect>();
     context->getOrLoadDialect<ub::UBDialect>();
-    const bool debug = std::getenv("MARLIN_DEBUG_SPIRV") != nullptr;
+    const char* debugLevel = std::getenv("MARLIN_DEBUG_SPIRV");
+    const char* dumpDirectory = std::getenv("MARLIN_DEBUG_SPIRV_DIR");
 
     GpuPackages packages;
     for (auto gpuModule : module.getOps<gpu::GPUModuleOp>()) {
         GpuKernelPackage& package = packages[gpuModule.getName().str()];
+
+        // Bir sürümü derler. Kopya üzerinde çalışılır: asıl modül CUDA için
+        // olduğu gibi kalır. Çevrilemeyen çekirdek kullanıcı hatası değildir:
+        // tanılar ekrana değil sebebe yazılır.
+        auto compileVariant = [&](FloatAtomics mode, GpuKernelPackage& out) -> bool {
+            OwningOpRef<ModuleOp> scratch = ModuleOp::create(gpuModule.getLoc());
+            OpBuilder builder = OpBuilder::atBlockEnd(scratch->getBody());
+            auto copy = mlir::cast<gpu::GPUModuleOp>(builder.clone(*gpuModule));
+            std::string error;
+            LogicalResult compiled = failure();
+            {
+                ScopedDiagnosticHandler capture(context, [&](Diagnostic& diagnostic) {
+                    if (diagnostic.getSeverity() == DiagnosticSeverity::Error && error.empty())
+                        error = diagnostic.str();
+                    return success();
+                });
+                compiled = compileModule(copy, *scratch, mode, out, error);
+            }
+            if (failed(compiled)) {
+                out.spirv.clear();
+                out.error = error.empty() ? "bilinmeyen sebep" : error;
+            }
+            if (debugLevel && std::string(debugLevel) == "2") scratch->print(llvm::errs());
+            return succeeded(compiled);
+        };
+
+        // Ondalıklı atomik toplama varsa iki sürüm (bkz. FloatAtomics): yerel
+        // (ana SPIR-V) ve taşınabilir. Biri derlenemezse diğeri tek başına
+        // kalır; taşınabilir sürüm yoksa ana sürüm her aygıtta çalışmalıdır.
+        bool floatAdd = false;
+        gpuModule.walk([&](memref::AtomicRMWOp update) {
+            if (update.getKind() == arith::AtomicRMWKind::addf && mlir::isa<FloatType>(update.getType()))
+                floatAdd = true;
+        });
+        bool compiled = compileVariant(floatAdd ? FloatAtomics::Native : FloatAtomics::Portable, package);
+        if (floatAdd) {
+            GpuKernelPackage portable;
+            if (compileVariant(FloatAtomics::Portable, portable)) {
+                if (compiled) {
+                    package.spirvPortable = std::move(portable.spirv);
+                    package.requirements |= portable.requirements;
+                } else {
+                    package = std::move(portable);
+                    compiled = true;
+                }
+            } else if (compiled) {
+                package.spirv.clear(); // yerel sürüm her aygıtta çalışmaz
+                package.error = "tasinabilir surum: " + portable.error;
+                compiled = false;
+            }
+        }
         if (noCuda) package.requirements |= MARLIN_GPU_NO_CUDA;
-
-        // Kopya üzerinde çalışılır: asıl modül CUDA için olduğu gibi kalır.
-        OwningOpRef<ModuleOp> scratch = ModuleOp::create(gpuModule.getLoc());
-        OpBuilder builder = OpBuilder::atBlockEnd(scratch->getBody());
-        auto copy = mlir::cast<gpu::GPUModuleOp>(builder.clone(*gpuModule));
-
-        // Çevrilemeyen çekirdek kullanıcı hatası değildir: tanılar ekrana
-        // değil sebebe yazılır.
-        std::string error;
-        LogicalResult compiled = failure();
-        {
-            ScopedDiagnosticHandler capture(context, [&](Diagnostic& diagnostic) {
-                if (diagnostic.getSeverity() == DiagnosticSeverity::Error && error.empty())
-                    error = diagnostic.str();
-                return success();
-            });
-            compiled = compileModule(copy, *scratch, package, error);
-        }
-        if (failed(compiled)) {
-            package.spirv.clear();
-            package.requirements |= MARLIN_GPU_NO_VULKAN;
-            package.error = error.empty() ? "bilinmeyen sebep" : error;
-        }
-        if (debug) {
+        if (!compiled) package.requirements |= MARLIN_GPU_NO_VULKAN;
+        dumpSpirv(dumpDirectory, gpuModule.getName(), package.spirv);
+        dumpSpirv(dumpDirectory, (gpuModule.getName() + ".tasinabilir").str(), package.spirvPortable);
+        if (debugLevel) {
             llvm::errs() << "SPIR-V " << gpuModule.getName() << ": ";
-            if (failed(compiled)) llvm::errs() << "YOK (" << package.error << ")\n";
-            else llvm::errs() << package.spirv.size() * 4 << " bayt, gereksinim " << package.requirements << "\n";
-            if (std::string(std::getenv("MARLIN_DEBUG_SPIRV")) == "2") scratch->print(llvm::errs());
+            if (!compiled) llvm::errs() << "YOK (" << package.error << ")\n";
+            else {
+                llvm::errs() << package.spirv.size() * 4 << " bayt";
+                if (!package.spirvPortable.empty())
+                    llvm::errs() << " (tasinabilir " << package.spirvPortable.size() * 4 << " bayt)";
+                llvm::errs() << ", gereksinim " << package.requirements << "\n";
+            }
         }
     }
     return packages;
