@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -68,17 +69,20 @@ ParsedError parseError(const std::string& text, const std::string& fallbackPath)
     result.message = text.substr(marker + 8);
     const std::string head = text.substr(0, marker);
 
-    auto isNumber = [](const std::string& s) {
-        return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c); });
+    // Rakamlardan oluşan ve int'e sığan sayı (istisna atmadan; bkz. ASTBuilder).
+    auto toNumber = [](const std::string& s, int& out) {
+        const auto [end, status] = std::from_chars(s.data(), s.data() + s.size(), out);
+        return !s.empty() && status == std::errc() && end == s.data() + s.size() && out >= 0;
     };
     const size_t second = head.rfind(':');
     const size_t first = second == std::string::npos || second == 0 ? std::string::npos
                                                                     : head.rfind(':', second - 1);
-    if (first != std::string::npos && isNumber(head.substr(first + 1, second - first - 1)) &&
-        isNumber(head.substr(second + 1))) {
+    int line = 0, column = 0;
+    if (first != std::string::npos && toNumber(head.substr(first + 1, second - first - 1), line) &&
+        toNumber(head.substr(second + 1), column)) {
         result.path = head.substr(0, first);
-        result.line = std::stoi(head.substr(first + 1, second - first - 1));
-        result.column = std::stoi(head.substr(second + 1));
+        result.line = line;
+        result.column = column;
     } else {
         result.path = head; // yalnızca dosya adı
     }

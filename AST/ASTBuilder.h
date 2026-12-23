@@ -6,9 +6,10 @@
 #define ASTBUILDER_H
 #include <marlinBaseVisitor.h>
 #include "ASTNode.h"
+#include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
-#include <stdexcept>
 
 
 class ASTBuilder : public marlinBaseVisitor {
@@ -307,12 +308,17 @@ virtual std::any visitNumberExpr(marlinParser::NumberExprContext *ctx) override 
     // Literal her zaman negatif olmayan bir sayıdır (eksi işareti ayrı bir
     // işleçtir); uint64'e kadar her değer okunur: 18446744073709551615 ve
     // -9223372036854775808 (2^63'ün eksilisi) geçerlidir.
+    //
+    // Taşma istisnayla (std::stoull + out_of_range) değil, from_chars'ın dönüş
+    // koduyla anlaşılır: macOS arm64'te (conda ortamındaki derleyici) bu
+    // istisna yakalanamıyor, derleyici std::terminate ile çöküyordu.
     auto* literal = new IntegerLiteral(0);
-    try {
-        literal->value = static_cast<int64_t>(std::stoull(text));
-    } catch (const std::out_of_range&) {
-        literal->tooLarge = true; // Sema hata verir
-    }
+    uint64_t value = 0;
+    const auto [end, status] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (status == std::errc() && end == text.data() + text.size())
+        literal->value = static_cast<int64_t>(value);
+    else
+        literal->tooLarge = true; // Sema hata verir (NUMBER yalnızca rakamdır: tek sebep taşma)
     return static_cast<Expression*>(literal);
 }
 
