@@ -33,6 +33,12 @@ constexpr int64_t kPerThread = 4;
 constexpr int64_t kTile = kThreads * kPerThread; // 64
 constexpr int64_t kTileK = 16;
 
+// Birikim (bkz. convertToLaunch): iş parçacığının kendi kopyasında
+// biriktirebileceği en çok eleman sayısı (float64: 1 KB) ve birikimli
+// döngünün blok sayısı (her iş parçacığı birden çok yineleme yapar).
+constexpr int64_t kPrivateAccumulatorElements = 128;
+constexpr int64_t kAccumulateBlocks = 1024;
+
 class GpuOffloadPass : public PassWrapper<GpuOffloadPass, OperationPass<ModuleOp>> {
 public:
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(GpuOffloadPass)
@@ -263,9 +269,84 @@ LogicalResult GpuOffloadPass::convertMatmul(linalg::MatmulOp op) {
     return prepareKernel(launch, ifNonEmpty);
 }
 
+// (i0, i1, ...) → satır sırasıyla tek sıra numarası; ve tersi.
+static Value linearize(OpBuilder& b, Location loc, ValueRange indices, ArrayRef<Value> sizes) {
+    Value linear = b.create<arith::ConstantIndexOp>(loc, 0);
+    for (auto [index, size] : llvm::zip(indices, sizes))
+        linear = b.create<arith::AddIOp>(loc, b.create<arith::MulIOp>(loc, linear, size), index);
+    return linear;
+}
+
+static SmallVector<Value, 4> delinearize(OpBuilder& b, Location loc, Value linear, ArrayRef<Value> sizes) {
+    SmallVector<Value, 4> indices(sizes.size());
+    for (size_t d = sizes.size(); d-- > 0;) {
+        if (d == 0) {
+            indices[d] = linear;
+            break;
+        }
+        indices[d] = b.create<arith::RemUIOp>(loc, linear, sizes[d]);
+        linear = b.create<arith::DivUIOp>(loc, linear, sizes[d]);
+    }
+    return indices;
+}
+
+// Döngünün birikim yaptığı, döngü dışındaki bir bellek (bkz. convertToLaunch).
+struct Accumulator {
+    Value memref;
+    arith::AtomicRMWKind kind;
+    Type elementType;
+    SmallVector<memref::AtomicRMWOp, 4> updates;
+    // Çekirdeğin içinde:
+    Value priv;                  // iş parçacığının kopyası (memref<kPrivate x T>)
+    Value shared;                // blokta birleştirme alanı (memref<256 x T>, paylaşımlı)
+    SmallVector<Value, 4> sizes; // hedefin boyutları
+    Value count;                 // eleman sayısı
+    Value usePrivate;            // count <= kPrivateAccumulatorElements
+};
+
 LogicalResult GpuOffloadPass::convertToLaunch(scf::ParallelOp loop) {
     if (loop.getNumReductions() != 0)
         return loop.emitError("GPU'da indirgemeli paralel dongu desteklenmiyor");
+
+    // Birikimler (x = x + e, a[j] = a[j] + e ...; bkz. AST/SemaParallel.cpp):
+    // döngünün dışındaki belleğe atomik işlemler.
+    // Matris değişkeninin belleği her kullanımda yuvasından okunur; yuva
+    // döngünün dışındaysa okuma döngüden önceye alınır (aşağıda
+    // prepareKernel de aynısını yapar: GPU, CPU'nun yığıtını göremez).
+    llvm::SmallVector<Accumulator, 2> accumulators;
+    llvm::DenseMap<Value, Value> hoisted;
+    auto outside = [&](Value memref) -> Value {
+        if (!loop.getRegion().isAncestor(memref.getParentRegion())) return memref;
+        auto load = memref.getDefiningOp<memref::LoadOp>();
+        if (!load || !load.getIndices().empty()) return {};
+        Value slot = load.getMemref();
+        if (loop.getRegion().isAncestor(slot.getParentRegion())) return {};
+        for (Operation* user : slot.getUsers())
+            if (loop->isAncestor(user) && !isa<memref::LoadOp>(user)) return {};
+        Value& data = hoisted[slot];
+        if (!data) data = OpBuilder(loop).create<memref::LoadOp>(load.getLoc(), slot);
+        return data;
+    };
+    WalkResult scan = loop.getBody()->walk([&](memref::AtomicRMWOp update) {
+        Value memref = outside(update.getMemref());
+        if (!memref) return WalkResult::advance();
+        update.getMemrefMutable().assign(memref);
+        auto it = llvm::find_if(accumulators, [&](const Accumulator& a) { return a.memref == memref; });
+        if (it == accumulators.end()) {
+            accumulators.push_back({memref, update.getKind(), update.getType(), {}, {}, {}, {}, {}, {}});
+            it = std::prev(accumulators.end());
+        } else if (it->kind != update.getKind()) {
+            update.emitError("ayni bellege farkli birikim islemleri");
+            return WalkResult::interrupt();
+        }
+        if (!update.getResult().use_empty()) {
+            update.emitError("birikimin sonucu kullanilmamali");
+            return WalkResult::interrupt();
+        }
+        it->updates.push_back(update);
+        return WalkResult::advance();
+    });
+    if (scan.wasInterrupted()) return failure();
 
     Location loc = loop.getLoc();
     OpBuilder b(loop);
@@ -288,28 +369,138 @@ LogicalResult GpuOffloadPass::convertToLaunch(scf::ParallelOp loop) {
     }
 
     // Yapılacak iş yoksa çekirdek hiç başlatılmaz (GPU sıfır blokla başlatılamaz).
+    // Birikimli döngüde blok sayısı sınırlıdır: her iş parçacığı birden çok
+    // yineleme yapar (aşağıda).
     Value threads = b.create<arith::ConstantIndexOp>(loc, kThreadsPerBlock);
     Value blocks = b.create<arith::CeilDivUIOp>(loc, total, threads);
+    if (!accumulators.empty())
+        blocks = b.create<arith::MinUIOp>(loc, blocks, b.create<arith::ConstantIndexOp>(loc, kAccumulateBlocks));
     Value nonEmpty = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::sgt, total, zero);
     auto ifNonEmpty = b.create<scf::IfOp>(loc, nonEmpty, /*withElseRegion=*/false);
 
     b.setInsertionPointToStart(ifNonEmpty.thenBlock());
-    auto launch = b.create<gpu::LaunchOp>(loc, blocks, one, one, threads, one, one);
+    MLIRContext* context = loop.getContext();
+    auto workgroup = gpu::AddressSpaceAttr::get(context, gpu::AddressSpace::Workgroup);
+    auto privateSpace = gpu::AddressSpaceAttr::get(context, gpu::AddressSpace::Private);
+    llvm::SmallVector<Type, 2> sharedTypes, privateTypes;
+    for (const Accumulator& acc : accumulators) {
+        sharedTypes.push_back(
+            MemRefType::get({kThreadsPerBlock}, acc.elementType, MemRefLayoutAttrInterface(), workgroup));
+        privateTypes.push_back(MemRefType::get({kPrivateAccumulatorElements}, acc.elementType,
+                                               MemRefLayoutAttrInterface(), privateSpace));
+    }
+    auto launch = b.create<gpu::LaunchOp>(loc, blocks, one, one, threads, one, one,
+                                          /*dynamicSharedMemorySize=*/Value(), /*asyncTokenType=*/Type(),
+                                          /*asyncDependencies=*/ValueRange(),
+                                          /*workgroupAttributions=*/TypeRange(sharedTypes),
+                                          /*privateAttributions=*/TypeRange(privateTypes));
     Block* kernel = &launch.getBody().front();
     b.setInsertionPointToEnd(kernel);
-
-    // Bu iş parçacığının sırası; son bloktaki fazlalıklar bir şey yapmaz.
+    Value threadId = launch.getThreadIds().x;
     Value position = b.create<arith::AddIOp>(
-        loc, b.create<arith::MulIOp>(loc, launch.getBlockIds().x, launch.getBlockSize().x),
-        launch.getThreadIds().x);
-    Value inRange = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ult, position, total);
-    auto ifInRange = b.create<scf::IfOp>(loc, inRange, /*withElseRegion=*/false);
+        loc, b.create<arith::MulIOp>(loc, launch.getBlockIds().x, launch.getBlockSize().x), threadId);
+
+    // BİRİKİM
+    //
+    // Binlerce iş parçacığı aynı adrese (toplam, k küme merkezi) atomik
+    // olarak biriktirirse GPU belleğinde sıraya girer. Bunun yerine:
+    //   1. Her iş parçacığı birden çok yineleme yapar ve kendi kopyasında
+    //      (özel bellek) atomiksiz biriktirir.
+    //   2. Blok bitince kopyalar her eleman için paylaşımlı bellekte ağaç
+    //      biçiminde birleşir (256 → 128 → ... → 1).
+    //   3. Blokun sonucu hedefe tek atomik işlemle eklenir.
+    // Hedef kopyaya sığmıyorsa (kPrivateAccumulatorElements) iş parçacıkları
+    // doğrudan hedefe atomik olarak biriktirir.
+    // (Paylaşımlı bellekte atomik işlem NVIDIA'da float64 için donanımda
+    // yoktur, karşılaştır-değiştir döngüsüdür; o yüzden kullanılmaz.)
+    for (auto [acc, shared, priv] :
+         llvm::zip(accumulators, launch.getWorkgroupAttributions(), launch.getPrivateAttributions())) {
+        acc.shared = shared;
+        acc.priv = priv;
+        auto type = cast<MemRefType>(acc.memref.getType());
+        acc.count = b.create<arith::ConstantIndexOp>(loc, 1);
+        for (int64_t d = 0; d < type.getRank(); ++d) {
+            acc.sizes.push_back(b.create<memref::DimOp>(loc, acc.memref, d));
+            acc.count = b.create<arith::MulIOp>(loc, acc.count, acc.sizes.back());
+        }
+        acc.usePrivate = b.create<arith::CmpIOp>(
+            loc, arith::CmpIPredicate::ule, acc.count,
+            b.create<arith::ConstantIndexOp>(loc, kPrivateAccumulatorElements));
+        auto ifPrivate = b.create<scf::IfOp>(loc, acc.usePrivate, /*withElseRegion=*/false);
+        OpBuilder::InsertionGuard guard(b);
+        b.setInsertionPointToStart(ifPrivate.thenBlock());
+        Value identity = arith::getIdentityValue(acc.kind, acc.elementType, b, loc);
+        b.create<scf::ForOp>(loc, b.create<arith::ConstantIndexOp>(loc, 0), acc.count,
+                             b.create<arith::ConstantIndexOp>(loc, 1), ValueRange(),
+                             [&](OpBuilder& fb, Location fl, Value e, ValueRange) {
+                                 fb.create<memref::StoreOp>(fl, identity, acc.priv, ValueRange(e));
+                                 fb.create<scf::YieldOp>(fl);
+                             });
+    }
+
+    // Bu iş parçacığının yinelemeleri: birikimsiz döngüde yalnızca kendi
+    // sırası (son bloktaki fazlalıklar bir şey yapmaz); birikimlide sırası,
+    // sırası + bütün iş parçacıklarının sayısı, ...
+    Block* destination;
+    Value iteration;
+    if (accumulators.empty()) {
+        Value inRange = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::ult, position, total);
+        auto ifInRange = b.create<scf::IfOp>(loc, inRange, /*withElseRegion=*/false);
+        destination = ifInRange.thenBlock();
+        iteration = position;
+    } else {
+        Value allThreads = b.create<arith::MulIOp>(loc, launch.getGridSize().x, launch.getBlockSize().x);
+        auto strided = b.create<scf::ForOp>(loc, position, total, allThreads);
+        destination = strided.getBody();
+        iteration = strided.getInductionVar();
+    }
+
+    // Blokun sonucu hedefe.
+    for (Accumulator& acc : accumulators) {
+        auto ifPrivate = b.create<scf::IfOp>(loc, acc.usePrivate, /*withElseRegion=*/false);
+        OpBuilder::InsertionGuard guard(b);
+        b.setInsertionPointToStart(ifPrivate.thenBlock());
+        b.create<scf::ForOp>(
+            loc, b.create<arith::ConstantIndexOp>(loc, 0), acc.count, b.create<arith::ConstantIndexOp>(loc, 1),
+            ValueRange(), [&](OpBuilder& fb, Location fl, Value e, ValueRange) {
+                fb.create<memref::StoreOp>(fl, fb.create<memref::LoadOp>(fl, acc.priv, ValueRange(e)), acc.shared,
+                                           ValueRange(threadId));
+                fb.create<gpu::BarrierOp>(fl);
+                for (int64_t half = kThreadsPerBlock / 2; half >= 1; half /= 2) {
+                    Value h = fb.create<arith::ConstantIndexOp>(fl, half);
+                    auto lower = fb.create<scf::IfOp>(
+                        fl, fb.create<arith::CmpIOp>(fl, arith::CmpIPredicate::ult, threadId, h), false);
+                    {
+                        OpBuilder::InsertionGuard g(fb);
+                        fb.setInsertionPointToStart(lower.thenBlock());
+                        Value mine = fb.create<memref::LoadOp>(fl, acc.shared, ValueRange(threadId));
+                        Value other = fb.create<memref::LoadOp>(
+                            fl, acc.shared, ValueRange(fb.create<arith::AddIOp>(fl, threadId, h).getResult()));
+                        fb.create<memref::StoreOp>(fl, arith::getReductionOp(acc.kind, fb, fl, mine, other),
+                                                   acc.shared, ValueRange(threadId));
+                    }
+                    fb.create<gpu::BarrierOp>(fl);
+                }
+                auto first = fb.create<scf::IfOp>(
+                    fl, fb.create<arith::CmpIOp>(fl, arith::CmpIPredicate::eq, threadId,
+                                                 fb.create<arith::ConstantIndexOp>(fl, 0)),
+                    false);
+                {
+                    OpBuilder::InsertionGuard g(fb);
+                    fb.setInsertionPointToStart(first.thenBlock());
+                    Value c0 = fb.create<arith::ConstantIndexOp>(fl, 0);
+                    Value part = fb.create<memref::LoadOp>(fl, acc.shared, ValueRange(c0));
+                    fb.create<memref::AtomicRMWOp>(fl, acc.kind, part, acc.memref, delinearize(fb, fl, e, acc.sizes));
+                }
+                fb.create<scf::YieldOp>(fl);
+            });
+    }
     b.create<gpu::TerminatorOp>(loc);
 
     // Sıradan döngü değişkenlerine: son boyut en hızlı değişir.
-    b.setInsertionPointToStart(ifInRange.thenBlock());
+    b.setInsertionPointToStart(destination);
     llvm::SmallVector<Value, 4> inductionVars(dimensions);
-    Value rest = position;
+    Value rest = iteration;
     for (unsigned d = dimensions; d-- > 0;) {
         Value index = rest;
         if (d > 0) {
@@ -324,11 +515,33 @@ LogicalResult GpuOffloadPass::convertToLaunch(scf::ParallelOp loop) {
     Block* body = loop.getBody();
     for (unsigned d = 0; d < dimensions; ++d)
         body->getArgument(d).replaceAllUsesWith(inductionVars[d]);
-    Block* destination = ifInRange.thenBlock();
     destination->getOperations().splice(destination->getTerminator()->getIterator(),
                                         body->getOperations(), body->begin(),
                                         std::prev(body->end()));
     loop.erase();
+
+    // Gövdedeki birikimler: kopya varsa ona (atomiksiz), yoksa hedefe (atomik).
+    for (Accumulator& acc : accumulators) {
+        for (memref::AtomicRMWOp update : acc.updates) {
+            OpBuilder ub(update);
+            Location l = update.getLoc();
+            ub.create<scf::IfOp>(
+                l, acc.usePrivate,
+                [&](OpBuilder& tb, Location tl) {
+                    Value at = linearize(tb, tl, update.getIndices(), acc.sizes);
+                    Value old = tb.create<memref::LoadOp>(tl, acc.priv, ValueRange(at));
+                    tb.create<memref::StoreOp>(tl, arith::getReductionOp(acc.kind, tb, tl, old, update.getValue()),
+                                               acc.priv, ValueRange(at));
+                    tb.create<scf::YieldOp>(tl);
+                },
+                [&](OpBuilder& eb, Location el) {
+                    eb.create<memref::AtomicRMWOp>(el, acc.kind, update.getValue(), acc.memref,
+                                                   update.getIndices());
+                    eb.create<scf::YieldOp>(el);
+                });
+            update.erase();
+        }
+    }
 
     return prepareKernel(launch, ifNonEmpty);
 }
@@ -343,9 +556,15 @@ LogicalResult GpuOffloadPass::prepareKernel(gpu::LaunchOp launch, Operation* hoi
 
     llvm::SmallVector<memref::AllocaOp, 8> allocas;
     llvm::SmallVector<memref::LoadOp, 8> hostLoads;
+    llvm::SetVector<Value> hostAccumulators;
     Operation* hostCall = nullptr;
     launch.getBody().walk([&](Operation* op) {
-        if (auto alloca = dyn_cast<memref::AllocaOp>(op)) {
+        if (auto update = dyn_cast<memref::AtomicRMWOp>(op)) {
+            // Birikim, döngünün dışındaki bir sayı değişkenine (CPU yığıtındaki
+            // yuvaya): aşağıda GPU belleğindeki bir yuvaya yönlendirilir.
+            if (update.getMemRefType().getRank() == 0 && definedOutside(update.getMemref()))
+                hostAccumulators.insert(update.getMemref());
+        } else if (auto alloca = dyn_cast<memref::AllocaOp>(op)) {
             allocas.push_back(alloca);
         } else if (auto load = dyn_cast<memref::LoadOp>(op)) {
             // Boyutsuz (tek değerlik) bir yuva ve döngünün dışında: CPU'daki
@@ -370,6 +589,24 @@ LogicalResult GpuOffloadPass::prepareKernel(gpu::LaunchOp launch, Operation* hoi
     }
     for (memref::LoadOp load : hostLoads)
         load->moveBefore(hoistBefore);
+
+    // Sayı değişkenine birikim (toplam = toplam + e): GPU, CPU'nun yığıtına
+    // yazamaz. Değişkenin değeri GPU'da ayrılan tek değerlik bir yuvaya
+    // kopyalanır, iş parçacıkları ona atomik olarak biriktirir, sonuç
+    // çekirdekten sonra değişkene geri kopyalanır.
+    for (Value slot : hostAccumulators) {
+        Location loc = launch.getLoc();
+        OpBuilder b(hoistBefore);
+        auto type = cast<MemRefType>(slot.getType());
+        Value device = b.create<gpu::AllocOp>(loc, type, /*asyncToken=*/Type(), ValueRange(), ValueRange(),
+                                              ValueRange())
+                           .getMemref();
+        b.create<gpu::MemcpyOp>(loc, /*asyncToken=*/Type(), ValueRange(), device, slot);
+        slot.replaceUsesWithIf(device, [&](OpOperand& use) { return launch->isAncestor(use.getOwner()); });
+        b.setInsertionPointAfter(hoistBefore);
+        b.create<gpu::MemcpyOp>(loc, /*asyncToken=*/Type(), ValueRange(), slot, device);
+        b.create<gpu::DeallocOp>(loc, /*asyncToken=*/Type(), ValueRange(), device);
+    }
     return success();
 }
 

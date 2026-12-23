@@ -63,6 +63,7 @@ typedef void* CUevent;
 typedef unsigned long long CUdeviceptr;
 
 #define CUDA_SUCCESS 0
+#define CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR 75
 #define CU_STREAM_NON_BLOCKING 1
 #define CU_EVENT_DEFAULT 0
 
@@ -72,6 +73,7 @@ typedef unsigned long long CUdeviceptr;
     X(cuDeviceGetCount, "cuDeviceGetCount", CUresult, (int*))                          \
     X(cuDeviceGet, "cuDeviceGet", CUresult, (CUdevice*, int))                          \
     X(cuDeviceGetName, "cuDeviceGetName", CUresult, (char*, int, CUdevice))            \
+    X(cuDeviceGetAttribute, "cuDeviceGetAttribute", CUresult, (int*, int, CUdevice))   \
     X(cuDevicePrimaryCtxRetain, "cuDevicePrimaryCtxRetain", CUresult, (CUcontext*, CUdevice)) \
     X(cuCtxPushCurrent, "cuCtxPushCurrent_v2", CUresult, (CUcontext))                  \
     X(cuCtxPopCurrent, "cuCtxPopCurrent_v2", CUresult, (CUcontext*))                   \
@@ -119,6 +121,7 @@ static int cudaPool; // havuz kullanılabiliyor
 
 static CUcontext context; // birincil bağlam (cihaz 0)
 static char cudaDeviceName[256];
+static int cudaMajor; // hesaplama yeteneğinin büyük sürümü (Maxwell 5, Pascal 6 ...)
 
 // ---------------------------------------------------------------------------
 // Sürücüler: hangisi var? (her biri bir kez yoklanır)
@@ -155,6 +158,7 @@ static int detect_cuda(void) {
     if (cuda.cuDeviceGet(&device, 0) != CUDA_SUCCESS) return 0;
     if (cuda.cuDevicePrimaryCtxRetain(&context, device) != CUDA_SUCCESS) return 0;
     cuda.cuDeviceGetName(cudaDeviceName, (int)sizeof cudaDeviceName, device);
+    cuda.cuDeviceGetAttribute(&cudaMajor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device);
 
     // Bellek havuzu: GPU belleği ayırmak ve bırakmak (cuMemAlloc / cuMemFree)
     // her biri ~0.1 ms sürer ve bırakma bütün aygıtı bekletir; @GPU çağrısı
@@ -249,7 +253,8 @@ int32_t marlin_gpu_usable(int32_t requirements) {
     const int a = allowed_backends();
     int chosen = BACKEND_NONE, key = 0;
     uint32_t missing = 0;
-    if ((a & ALLOW_CUDA) && !(r & MARLIN_GPU_NO_CUDA) && cuda_available()) {
+    if ((a & ALLOW_CUDA) && !(r & MARLIN_GPU_NO_CUDA) && cuda_available() &&
+        (!(r & MARLIN_GPU_NEEDS_SM60) || cudaMajor >= 6)) {
         chosen = BACKEND_CUDA; // NVIDIA: f64, i64 ve 256'lık bloklar her kartta var
         key = 9;
     } else if ((a & ALLOW_VULKAN) && vk_backend_available()) {

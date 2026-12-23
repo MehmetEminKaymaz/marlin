@@ -40,12 +40,22 @@ namespace marlin {
 //
 //      GPU'da iş parçacıkları 256'lık bloklar halinde başlatılır; son bloktaki
 //      fazlalık iş parçacıkları `if` sayesinde bir şey yapmaz.
+//
+//      Birikimli döngüde (toplam = toplam + ..., h[j] = h[j] + ...; kod
+//      üretiminde döngü dışındaki belleğe memref.atomic_rmw) blok sayısı en
+//      çok 1024'tür ve her iş parçacığı birden çok yineleme yapar (%sira,
+//      %sira + bütün iş parçacıkları, ...). En çok 128 elemanlı hedefte iş
+//      parçacığı kendi kopyasında atomiksiz biriktirir; döngüden sonra
+//      kopyalar blokta paylaşımlı bellekte ağaç biçiminde birleşir ve blokun
+//      sonucu hedefe tek atomik işlemle eklenir. Büyük hedefe doğrudan atomik.
 //   3. Gövdeyi GPU'da çalışabilir hale getirir:
 //        * gövdenin yığıt tahsisleri çekirdeğin girişine taşınır;
 //        * döngü dışındaki CPU değişkenlerinin (yığıttaki yuvaların) okunması
 //          döngüden önceye alınır: GPU, CPU'nun yığıtını göremez, değer
 //          çekirdeğe parametre olarak geçer. (Sema, paralel döngünün bu
-//          değişkenlere yazmadığını garanti eder.)
+//          değişkenlere yazmadığını garanti eder.) Birikim hedefi olan
+//          değişken için GPU'da yuva ayrılır: değeri çekirdekten önce oraya,
+//          sonra geri kopyalanır.
 //
 // Ardından MLIR'in kendi pass'leri devreye girer: gpu-kernel-outlining her
 // gpu.launch gövdesini ayrı bir GPU fonksiyonuna taşır, sonrakiler onu NVIDIA

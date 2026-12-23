@@ -41,6 +41,8 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/GPU/Transforms/Passes.h"
 #include "mlir/Dialect/Linalg/Passes.h"
 #include "mlir/Dialect/Linalg/Transforms/BufferizableOpInterfaceImpl.h"
@@ -203,6 +205,39 @@ static void bindTaskBridges(mlir::ModuleOp module) {
 // içindeki PTX'e döner), yeni ptxas sürümleri de eski mimarileri bırakır
 // (CUDA 13'te sm_50 yok). PTX ile ptxas gerekmez ve aynı program her kuşak
 // kartta çalışır; ölçümde fatbin'le arada hız farkı yoktur.
+
+// NVIDIA HEDEFİ
+//
+// Çekirdekler sm_50 (Maxwell, 2014) için üretilir; PTX'i sürücü her yeni
+// kartın makine koduna çevirir. Bir istisna: float64 atomik toplama
+// (`parallel for`da birikim, ör. toplam = toplam + x[i] ya da
+// merkez[j, t] = merkez[j, t] + x[i, t]) sm_60'ta (Pascal, 2016) tek
+// komuttur (red.global.add.f64); sm_50'de karşılaştır-değiştir döngüsüyle
+// taklit edilir ve çok iş parçacığı aynı adrese biriktirince bu döngü
+// yüzlerce kat yavaşlar (k-means'in merkez güncellemesi: 20 turda ~13 s).
+// Böyle modüller sm_60 için üretilir ve çağrılarına MARLIN_GPU_NEEDS_SM60
+// yazılır: eski kartta çalışma zamanı onları CUDA'da çalıştırmaz (Vulkan'ı ya
+// da CPU'yu dener).
+static bool usesFloat64AtomicAdd(mlir::gpu::GPUModuleOp module) {
+    bool found = false;
+    module.walk([&](mlir::memref::AtomicRMWOp update) {
+        if (update.getKind() == mlir::arith::AtomicRMWKind::addf && update.getType().isF64()) found = true;
+    });
+    return found;
+}
+
+static void attachNvvmTargets(mlir::ModuleOp module, GpuPackages& packages) {
+    mlir::MLIRContext* context = module.getContext();
+    context->getOrLoadDialect<mlir::NVVM::NVVMDialect>();
+    for (auto gpuModule : module.getOps<mlir::gpu::GPUModuleOp>()) {
+        const bool sm60 = usesFloat64AtomicAdd(gpuModule);
+        if (sm60) packages[gpuModule.getName().str()].requirements |= MARLIN_GPU_NEEDS_SM60;
+        auto target = mlir::NVVM::NVVMTargetAttr::get(context, /*optLevel=*/2, "nvptx64-nvidia-cuda",
+                                                      sm60 ? "sm_60" : "sm_50", "+ptx60");
+        gpuModule.setTargetsAttr(mlir::ArrayAttr::get(context, {target}));
+    }
+}
+
 GpuToolchain findGpuToolchain() {
     GpuToolchain result;
     const std::string toolkit = mlir::NVVM::getCUDAToolkitPath().str();
@@ -375,6 +410,8 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     GpuPackages gpuPackages;
     if (usesGpu) {
         gpuPackages = buildGpuPackages(module, /*noCuda=*/!cuda);
+        // Modüllerin hangi NVIDIA kuşağı için derleneceği (G6 bunu okur).
+        if (cuda) attachNvvmTargets(module, gpuPackages);
         resolveGpuRequirements(module, gpuPackages, cuda ? 0u : MARLIN_GPU_NO_CUDA);
         if (!cuda) packGpuBinaries(module, gpuPackages);
     }
@@ -451,8 +488,6 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
         pm.addNestedPass<mlir::gpu::GPUModuleOp>(mlir::createStripDebugInfoPass());
         pm.addNestedPass<mlir::gpu::GPUModuleOp>(mlir::createConvertGpuOpsToNVVMOps());
         pm.addNestedPass<mlir::gpu::GPUModuleOp>(mlir::createReconcileUnrealizedCastsPass());
-        // Modüllerin hangi GPU için derleneceği (G6 bunu okur).
-        pm.addPass(mlir::createGpuNVVMAttachTarget());
     }
 
     // 3) Matematik. Önce LLVM'de doğrudan karşılığı (intrinsic) olanlar

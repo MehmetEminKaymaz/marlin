@@ -115,6 +115,14 @@ LogicalResult rewriteMemrefUses(Value old, const FlatMemref& flat, std::string& 
             }
             dim.getResult().replaceAllUsesWith(flat.sizes[*axis]);
             dim.erase();
+        } else if (auto update = mlir::dyn_cast<memref::AtomicRMWOp>(user); update && update.getMemref() == old) {
+            // Birikim (paralel döngüde x = x + e). Tamsayılarınki SPIR-V'ye
+            // çevrilir; ondalıklı atomik işlem çevrilemez, çekirdek CPU'ya düşer.
+            Value index = linearIndex(b, loc, flat, update.getIndices());
+            Value result = b.create<memref::AtomicRMWOp>(loc, update.getKind(), update.getValue(), flat.buffer,
+                                                         ValueRange{index});
+            update.getResult().replaceAllUsesWith(result);
+            update.erase();
         } else if (auto load = mlir::dyn_cast<vector::LoadOp>(user)) {
             Value index = linearIndex(b, loc, flat, load.getIndices());
             Value value = b.create<vector::LoadOp>(loc, load.getVectorType(), flat.buffer, ValueRange{index});

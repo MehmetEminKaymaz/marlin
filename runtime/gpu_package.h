@@ -45,5 +45,7 @@
                                        // Vulkan'ın garanti ettiği 128'dir
 #define MARLIN_GPU_NO_VULKAN 16u      // SPIR-V üretilemedi
 #define MARLIN_GPU_NO_CUDA 32u        // PTX üretilemedi (CUDA araç takımı yok)
+#define MARLIN_GPU_NEEDS_SM60 64u     // CUDA: hesaplama yeteneği 6.0+ (Pascal ve sonrası);
+                                      // float64 atomik toplama (paralel döngüde birikim)
 
 #endif // MARLIN_GPU_PACKAGE_H
