@@ -264,8 +264,11 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `hatalar_cok_boyutlu.marl` | Boyut sayısıyla ilgili derleme hataları |
 | `paralel.marl` | `parallel for`: liste, dizi ve matrise paralel yazma, iç içe paralel döngü |
 | `hatalar_paralel.marl` | Paralel döngüde yarışa yol açabilecek kullanımların reddedilmesi |
+| `paralel_birikim.marl` | Paralel döngüde birikim: toplam, fark, `min` / `max`, tamsayı tipleri, liste / dizi / matris elemanına (histogram), boş aralık, adımlı aralık ve `continue`, iç içe paralel döngü, liste parametresi, görevden çağrılan fonksiyon, büyük hedef (paralel birleştirme), struct alanı |
+| `hatalar_birikim.marl` | Birikim kurallarının ihlalleri: sayı olmayan hedef, tamsayıya ondalıklı değer, farklı işlemler, hedefin döngüde okunması, biçime uymayan atama, global değişken |
 | `zaman.marl` | `time()` ile süre ölçme; çekirdeklere dağıtılan `matmul` |
 | `gpu.marl` | `@GPU` fonksiyonlar: GPU'da `parallel for`, matris işlemleri, `matmul`, `sum`, CPU ↔ GPU kopyalama |
+| `gpu_birikim.marl` | `@GPU` fonksiyonlarda birikim: toplam, `min` / `max` (tamsayı, `float64`, işaretsiz), küçük ve büyük histogram, tamamı GPU'da k-means, boş girdi |
 | `gpu_matmul.marl` | GPU'daki döşemeli `matmul`: döşeme boyutunun katı olmayan boyutlar, tamsayı / `float` / `float64` |
 | `gpu_buyuk.marl` | Aygıtın tek seferde başlatabileceğinden fazla bloklu `parallel for` (17 milyon eleman; Vulkan'da parçalı başlatma) |
 | `hatalar_gpu.marl` | `@GPU` fonksiyonlarda izin verilmeyen kullanımlar |
@@ -529,6 +532,7 @@ cmake-build-debug/marlin deneme.marl --emit=llvm-ir -O2 -o o2.ll
 | Matrise yerinde atama | `MLIRGeneratorMatrix.cpp` (`emitMatrixElementwiseInto`), `MLIRMatrixManager::elementwiseInto` | `x = x * 0.5 + b` ya da `y = x * 2` (x, y bu fonksiyonun matris değişkeni): sonuç yeni matrise değil değişkenin kendi belleğine yazılır; şekil değiştiyse yeni bellek ayrılır. Büyük matrislerde her deyimde ayrılan belleğin sayfa hataları kalkar |
 | Paralel eleman eleman işlemler | `LLVMBackend/ParallelElementwise.cpp` | Eleman eleman ifadeler, kopya ve `fill` matris tek boyutlu görülerek tek döngü olur; 2^20 elemandan (1024x1024) büyük matrislerde 64K'lık parçalar çekirdeklere dağıtılır. Küçük matrisler sıralı kalır (görev açmak onlarca mikrosaniye sürer). Büyük matrislerde iş bellek hızıyla sınırlıdır: kazanç makinenin bellek bant genişliğine bağlıdır |
 | Tekrarlanabilir paralel `sum` | `LLVMBackend/ReproducibleSum.cpp` | Matris toplamı 4096'lık bloklara bölünür, bloklar çekirdeklere dağıtılır; blok içinde 8 kanallı vektörle toplanır. Toplama sırası sabittir (bkz. matrisler bölümü, "`sum` her zaman aynı sonucu verir"): sonuç iş parçacığı sayısından ve işlemciden bağımsız, her çalıştırmada aynıdır |
+| Tekrarlanabilir paralel birikim | `LLVMBackend/ParallelAccumulate.cpp` | Paralel döngüdeki birikimler (`toplam = toplam + ...`, histogram) atomik işlemle değil parçalara özel kopyalarla yapılır: yinelemeler en çok 256 parçaya bölünür, kopyalar parça sırasıyla birleşir (16384 elemandan büyük hedeflerde birleştirme de paraleldir). Sonuç çekirdek sayısından bağımsızdır ve atomik işlemin çekirdekler arası beklemesi yoktur |
 | Küçük map yuvası, ucuz hash | `runtime/marlin_map.c`, `LLVMBackend/RuntimeInline.cpp` | Anahtar tablosunun yuvası 16 bayt (anahtar, satır; satır alanı boş/silinmiş durumunu da taşır); string anahtarların hash'leri ayrı dizide. Tamsayı hash'i tek çarpma (`x ^= x>>32; x *= C; x ^= x>>32`). Tablo yarı boyutta: daha az önbellek kaçırması ve büyürken daha az sayfa (map benchmark'ında sayfa hatası ~6900 → ~2200, süre 1.5 kat kısa) |
 | Liste büyütme | `MLIRListManager::push`, `LLVMBackend/ListRealloc.cpp` | Dolu liste iki katına C'nin `realloc`'u ile büyür: blok çoğu zaman yerinde büyür, büyük bloklar kopyalanmadan taşınır (MLIR'in açılımı her seferinde ayır-kopyala-bırak yapardı). Doluluk denetimi `(n ^ (n-1)) > n-1` biçimindedir; `(n & (n-1)) == 0` LLVM'de bit sayımına çevrilir ve popcnt'siz genel x86-64'te her `push`'ta ~20 komut olurdu. Liste hücresi hizalanmış adres hesabı (inttoptr) olmadan ayrılır; LLVM hücrenin nereden geldiğini görür ve döngüdeki `push`'un uzunluk yazmasını döngü dışına alabilir |
 | Blok birleştirmeyen vector → llvm | `LLVMBackend/VectorToLLVM.cpp` | MLIR'in pass'inin aynısı, yalnızca "özdeş blokları birleştir" kapalı. Birleştirme `if c { lo = i } else { hi = j }` dallarını seçilmiş adrese yazan tek bloğa indiriyor, LLVM de bu değişkenleri yazmaca alamıyordu |
@@ -1111,11 +1115,30 @@ parallel for i in 0 .. n {
 
 `parallel for`, yinelemeleri işlemcinin çekirdeklerine dağıtır; ağır bir hesabı çok çekirdekli makinede birkaç kat hızlandırır. Yinelemeler aynı anda çalıştığı için iki yinelemenin aynı veriye yazmaması gerekir. Derleyici bunu denetler ve uygun olmayan döngüyü derlemez:
 
-- **Döngü dışındaki bir değişkene atama yapılamaz.** `toplam = toplam + i` olmaz; toplamak için sonuçları bir diziye/matrise yazıp sonra `sum` kullan.
-- **Dışarıdaki dizi, liste ya da matrisin elemanına yalnızca döngü değişkeniyle indekslenerek yazılabilir:** `a[i] = ...`, `m[i, j] = ...` olur; `a[0] = ...` ya da `a[i + 1] = ...` olmaz.
+- **Döngü dışındaki bir değişkene atama yapılamaz** (`toplam = i` olmaz); yalnızca birikim yapılabilir (aşağıda).
+- **Dışarıdaki dizi, liste ya da matrisin elemanına yalnızca döngü değişkeniyle indekslenerek yazılabilir:** `a[i] = ...`, `m[i, j] = ...` olur; `a[0] = ...` ya da `a[i + 1] = ...` olmaz (birikim hariç).
 - **Döngüde yazılan bir dizi, aynı döngüde yalnızca aynı indeksle okunabilir:** `a[i] = a[i] + 1` olur; `a[i] = a[i - 1]` olmaz (başka bir yinelemenin yazdığı eleman).
 - **`push`, `pop`, `free`, `break` ve `return` kullanılamaz.** `continue` serbesttir.
 - **Çağrılan fonksiyonlar paylaşılan veriyi değiştirmemelidir:** global değişkene yazan, parametre olarak aldığı diziyi/listeyi değiştiren ya da böyle bir fonksiyonu çağıran fonksiyonlar paralel döngüden çağrılamaz. Lambda ve fonksiyon değişkenleri de çağrılamaz.
+
+**Birikim:** toplam, en küçük, en büyük ve histogram gibi her yinelemenin katkı yaptığı sonuçlar doğrudan yazılabilir:
+
+```
+float64 toplam = 0.0;
+int64 enKucuk = 1000000;
+matrix<float64> merkez = zeros(k, 2);      // k-means: kümelere göre toplam
+parallel for i in 0 .. n {
+    toplam = toplam + x[i, 0] * x[i, 0];
+    enKucuk = min(enKucuk, uzunluk[i]);
+    int j = atama[i];
+    merkez[j, 0] = merkez[j, 0] + x[i, 0];
+    say[j] = say[j] + 1;
+}
+```
+
+- Biçimler: `x = x + e` (ya da `x = x + a - b ...`, `x = e + x`), `x = x - e`, `x = min(x, e)`, `x = max(x, e)` (argümanlar yer değiştirebilir). Hedef döngünün dışında tanımlı bir sayı değişkeni ya da dışarıdaki dizi / liste / matrisin herhangi bir elemanıdır (`a[j]`, `m[j, 0]`; indeks yan etkisiz olmalı). `e` hedefi içermemelidir.
+- Hedef döngüde başka biçimde okunamaz ya da yazılamaz ve hep aynı işlemle biriktirilir (`+`/`-`, `min` ya da `max`); değeri döngüden sonra kullanılır. Tamsayı hedefe ondalıklı değer eklenemez. Global değişkene birikim yapılamaz.
+- **CPU'da sonuç her zaman aynıdır:** yinelemeler en çok 256 parçaya bölünür (sayı çekirdek sayısına değil yineleme sayısına bağlıdır), her parça kendi kopyasında biriktirir, kopyalar sabit sırayla birleşir. Ondalıklı toplamlar da her makinede ve her çalıştırmada bit bit aynıdır (sıralı döngüden farklı sırayla toplandığı için son basamakları sıralı döngüden farklı olabilir).
 
 Döngünün içinde tanımlanan değişkenler her yinelemeye özeldir; onlarla her şey yapılabilir. Yazılmayan dış veriler serbestçe okunabilir. Yalnızca aralık döngüsü paralel olabilir (`parallel for x in liste` yok). Paralel döngüler iç içe yazılabilir.
 
@@ -1183,6 +1206,7 @@ func main() -> void {
 
 - **Matrisler ekran kartının belleğinde yaşar.** Fonksiyon `@CPU` tarafından çağrıldığında matris parametreleri GPU'ya kopyalanır, dönen matris CPU'ya geri kopyalanır. Çağıran, sonuç hazır olana kadar bekler. Bir `@GPU` fonksiyon başka bir `@GPU` fonksiyonu çağırdığında kopyalama olmaz.
 - **`parallel for` ve matris işlemleri GPU'da çalışır** (`a + b`, `matmul`, `transpose`, `zeros`, `sum` ...). `parallel for`un her yinelemesi ayrı bir GPU iş parçacığıdır.
+- **Birikim GPU'da da çalışır** (`toplam = toplam + ...`, `merkez[j, 0] = merkez[j, 0] + ...`, `min`, `max`; bkz. paralel döngü). Hedef en çok 128 elemanlıysa her iş parçacığı birden çok yinelemeyi kendi kopyasında biriktirir, kopyalar blokta birleşir ve blokun sonucu hedefe tek atomik işlemle eklenir; daha büyük hedeflere iş parçacıkları doğrudan atomik olarak ekler. Böylece k-means gibi algoritmaların tamamı GPU'da çalışabilir.
 - **`matmul` GPU'da kendi döşemeli çekirdeğiyle çalışır:** matrisler parça parça GPU'nun hızlı paylaşımlı belleğine alınır, her iş parçacığı sonucun 4x4'lük bir parçasını hesaplar. Aynı çarpımı `parallel for` ile elle yazmaktan çok daha hızlıdır (RTX 4060'ta 4096x4096 `float` çarpımı: `matmul` 35 ms, elle yazılmış düz döngü 270 ms).
 - **Geri kalan sıralı kod CPU'da çalışır** ve yalnızca GPU'ya sırayla iş verir. Yukarıdaki `for k` döngüsü böyledir: veri 100 tur boyunca GPU'da kalır.
 
@@ -1197,13 +1221,13 @@ Kurallar (derleyici denetler):
 Bilinmesi gerekenler:
 
 - **Her GPU'da, GPU'su olmayan makinede de çalışır.** Derleyici her `@GPU` fonksiyonun çekirdeklerini iki biçimde programa gömer: NVIDIA kartlar için PTX (CUDA), diğerleri için SPIR-V (Vulkan: AMD, Intel; macOS'ta MoltenVK). Ayrıca fonksiyonun bir de CPU kopyasını üretir. Program `@GPU` fonksiyonu çağırırken sırayla NVIDIA sürücüsünü, sonra Vulkan'ı dener; uygun GPU yoksa CPU kopyasını kullanır. Sonuç her durumda aynıdır.
-- **GPU'nun yapamadığı iş CPU'da çalışır.** Bazı GPU'lar çift duyarlıklı (`float64`) hesap yapamaz (Apple GPU'ları, bazı Intel kartlar). Böyle bir GPU'da `float64` kullanan `@GPU` fonksiyon CPU kopyasıyla çalışır, `float` (32 bit) kullanan fonksiyon GPU'da çalışır. Karar her fonksiyon için ayrı verilir.
+- **GPU'nun yapamadığı iş CPU'da çalışır.** Bazı GPU'lar çift duyarlıklı (`float64`) hesap yapamaz (Apple GPU'ları, bazı Intel kartlar). Böyle bir GPU'da `float64` kullanan `@GPU` fonksiyon CPU kopyasıyla çalışır, `float` (32 bit) kullanan fonksiyon GPU'da çalışır. Karar her fonksiyon için ayrı verilir. Aynı biçimde: ondalıklı birikim Vulkan'da (SPIR-V'de ondalıklı atomik işlem yok), `float64` toplama birikimi de Pascal'dan (2016) eski NVIDIA kartlarında CPU kopyasıyla çalışır.
 - **macOS:** Vulkan, Metal üzerinde çalışan MoltenVK ile sağlanır. Derleyici GPU kullanan programın yanına `libMoltenVK.dylib`'i (ve onun yanında aradığı kütüphaneleri) kopyalar; programı dağıtırken bu dosyalar birlikte taşınmalıdır. MoltenVK derleme makinesinde şuralarda aranır: `MARLIN_MOLTENVK` (dosya yolu), Vulkan SDK (`$VULKAN_SDK/lib`), conda ortamı (`moltenvk` paketi), Homebrew (`brew install molten-vk`). Bulunamazsa program sisteme kurulu Vulkan'ı, o da yoksa CPU'yu kullanır. Sanal makinelerin Metal aygıtında (ör. GitHub'ın Mac makineleri) MoltenVK başlatılamaz; program çökmez, CPU'da çalışır.
 - Ortam değişkenleri: `MARLIN_VULKAN_LIBRARY` kullanılacak Vulkan kütüphanesinin yolunu verir. `MARLIN_GPU=cpu` GPU olsa da CPU'yu kullandırır (karşılaştırmak ve hata ayıklamak için). `MARLIN_GPU=cuda` / `MARLIN_GPU=vulkan` yalnızca o arka ucu kullandırır. `MARLIN_GPU_REPORT=1` hangi arka ucun ve hangi aygıtın kullanıldığını yazar.
 - **NVIDIA çekirdeklerini derlemek için derleme makinesinde CUDA araç takımı gerekir** (libdevice; `CUDA_PATH` / `CUDA_HOME` / `CUDA_ROOT`). Yoksa yalnızca Vulkan çekirdekleri üretilir: program NVIDIA kartta da Vulkan'la çalışır (sürücü Vulkan'ı destekliyorsa). Programı çalıştıracak makinede araç takımı gerekmez; yalnızca ekran kartının sürücüsü gerekir.
 - **Vulkan'da büyük tampon sınırı:** aygıtın tek tamponda izin verdiği boyuttan büyük matris (kartlarda genelde 1-4 GB, yazılımla çalışan lavapipe'ta 128 MB) program durdurulur. Vulkan arka ucunda veri, CPU'nun da görebildiği bellekte durur. Bu, tümleşik GPU'larda ve Apple'da en hızlı yoldur; ayrık kartlarda kopyalama CUDA'daki kadar hızlı değildir.
 - **GPU'da çalışan `parallel for` içinde indeks sınırı denetlenmez.** CPU'da sınır dışı indeks programı mesajla durdurur; GPU'da durdurmaz, sonuç tanımsızdır. Emin olmak için programı önce `MARLIN_GPU=cpu` ile çalıştır: orada denetim vardır.
-- **Kayan noktalı toplamlar son basamaklarda farklı çıkabilir.** `sum` GPU'da elemanları CPU'dakinden farklı sırayla toplar. Özellikle `float` (32 bit) ile milyonlarca eleman toplanınca fark belirginleşir. GPU'da `a * b + c` ayrıca tek komutla (FMA, ara yuvarlama yapmadan) hesaplanabilir; CUDA derleyicisinin de varsayılanı budur.
+- **Kayan noktalı toplamlar son basamaklarda farklı çıkabilir.** `sum` GPU'da elemanları CPU'dakinden farklı sırayla toplar. Özellikle `float` (32 bit) ile milyonlarca eleman toplanınca fark belirginleşir. Paralel döngüdeki ondalıklı birikimin toplama sırası GPU'da her çalıştırmada değişir (blokların sonuçları geldikleri sırayla eklenir): son basamaklar çalıştırmadan çalıştırmaya farklı olabilir. Tamsayı birikimi, `min` ve `max` her zaman aynıdır. GPU'da `a * b + c` ayrıca tek komutla (FMA, ara yuvarlama yapmadan) hesaplanabilir; CUDA derleyicisinin de varsayılanı budur.
 - **GPU her işte hızlı değildir.** Program GPU'yu ilk kullandığında yarım saniye kadar bir başlatma süresi vardır ve her kopyalamanın bir maliyeti olur. Küçük işlerde CPU daha hızlıdır; kazanç büyük matrislerde ve veri GPU'da kalırken yapılan çok sayıda işlemde gelir.
 - Aynı program CPU'da (`MARLIN_GPU=cpu` ile ya da GPU'suz makinede) aynı sonucu verir (yukarıdaki toplama farkı dışında).
 - `--emit=gpu-mlir` ile hangi kısımların GPU çekirdeği olduğunu görebilirsin.
@@ -1342,6 +1366,7 @@ LLVMBackend/        MLIR → çalıştırılabilir dosya
   GpuOffload.*        @GPU fonksiyonlardaki paralel işleri GPU çekirdeğine çevirir
   GpuSpirv.*          çekirdeklerin Vulkan (SPIR-V) sürümü; PTX ile birlikte programa gömülen paket
   ParallelMatmul.*    CPU'da matris çarpımını çekirdeklere dağıtır
+  ParallelAccumulate.* CPU'da paralel döngü birikimlerini parçalara özel kopyalarla yapar
   NativeCodegen.*     Optimizasyon, nesne dosyası, bağlama
 
 Lsp/                Dil sunucusu (marlin --lsp; editör eklentisi kullanır)
