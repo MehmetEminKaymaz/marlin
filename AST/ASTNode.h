@@ -157,6 +157,22 @@ public:
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
 
+// m[a:b, j, :]: matrisin bir parçası (yeni bir matris). Her boyut için bir
+// öğe: aralık (a:b; a yazılmazsa 0, b yazılmazsa boyutun uzunluğu) ya da tek
+// indeks (o boyut sonuçta yer almaz).
+class SliceExpr : public Expression {
+public:
+    struct Item {
+        std::unique_ptr<Expression> start; // tek indekste indeksin kendisi
+        std::unique_ptr<Expression> end;
+        bool range = false;
+    };
+    std::unique_ptr<Expression> target;
+    std::vector<Item> items;
+    explicit SliceExpr(std::unique_ptr<Expression> t) : target(std::move(t)) {}
+    void accept(ASTVisitor& visitor) override { visitor.visit(this); }
+};
+
 class ArrayAccessExpr : public Expression {
 public:
     std::unique_ptr<Expression> target;

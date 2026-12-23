@@ -55,6 +55,9 @@ public:
     mlir::Value create(mlir::Type elementType, llvm::ArrayRef<mlir::Value> elements,
                        mlir::Location loc);
 
+    /// `length` elemanlı (değerleri belirsiz) yeni bir liste; elemanları
+    /// loadData + storeAt ile doldurulur.
+    mlir::Value createWithLength(mlir::Type elementType, mlir::Value length, mlir::Location loc);
     /// Eleman sayısı (index tipinde).
     mlir::Value length(mlir::Value list, mlir::Location loc);
 

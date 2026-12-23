@@ -111,6 +111,25 @@ public:
     mlir::Value sum(llvm::ArrayRef<mlir::Value> inputs, mlir::Type elementType,
                     int line, ElementFn body, mlir::Location loc);
 
+    /// İndirgemeler (bkz. MLIRMatrixManager.cpp, "İndirgemeler").
+    enum class Reduction { Sum, Min, Max, Mean, ArgMin, ArgMax };
+    /// Bütün elemanların indirgemesi (skaler; argmin / argmax: i64 indeks).
+    /// `isUnsigned`: tamsayı elemanlar işaretsiz mi (min / max / mean için).
+    mlir::Value reduceAll(mlir::Value input, Reduction kind, bool isUnsigned, mlir::Type resultType,
+                          mlir::Location loc);
+    /// `axis` numaralı boyut boyunca indirgeme; sonuç bir boyut eksik matris.
+    Result reduceAxis(mlir::Value input, unsigned axis, Reduction kind, bool isUnsigned,
+                      mlir::Type resultElementType, mlir::Location loc);
+    /// Aynı elemanlar (satır sırasıyla), `sizes` şeklinde yeni bir matris.
+    /// Eleman sayısı farklıysa program hata mesajıyla durur.
+    Result reshape(mlir::Value input, llvm::ArrayRef<mlir::Value> sizes, int line, mlir::Location loc);
+
+    /// input[start_0:end_0, ...]: her boyutta [start, end) aralığı; `ranges[d]`
+    /// yanlışsa o boyut tek indekstir (end = start + 1) ve sonuçta yer almaz.
+    /// Sınır dışındaysa program hata mesajıyla durur.
+    Result slice(mlir::Value input, llvm::ArrayRef<mlir::Value> starts, llvm::ArrayRef<mlir::Value> ends,
+                 llvm::ArrayRef<bool> ranges, int line, mlir::Location loc);
+
     // --- yalnızca iki boyutlu matrisler ---
     Result matmul(mlir::Value lhs, mlir::Value rhs, int line, mlir::Location loc);
     Result transpose(mlir::Value input, mlir::Location loc);
@@ -130,6 +149,8 @@ public:
 private:
     Result allocate(llvm::ArrayRef<mlir::Value> sizes, mlir::Type elementType,
                     mlir::Location loc);
+    void reduceFlat(mlir::Value flat, mlir::Value outer, mlir::Value length, mlir::Value inner,
+                    mlir::Value out, Reduction kind, bool isUnsigned, mlir::Location loc);
     mlir::Value sumOnDevice(llvm::ArrayRef<mlir::Value> inputs, mlir::Type elementType,
                             ElementFn body, mlir::Location loc);
     void checkSameShape(llvm::ArrayRef<mlir::Value> inputs, int line, mlir::Location loc);

@@ -2,6 +2,7 @@
 
 #include "llvm/Support/MathExtras.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include <algorithm>
 
@@ -62,6 +63,30 @@ void MLIRListManager::checkIndex(Value index, Value length, int line, Location l
 // ===========================================================================
 // Oluşturma ve sorgulama
 // ===========================================================================
+
+// Kapasite (bkz. başlık): n <= 4 ise 4, değilse n'den küçük olmayan ilk 2'nin
+// kuvveti = 1 << (64 - clz(n - 1)).
+Value MLIRListManager::createWithLength(mlir::Type elementType, Value length, Location loc) {
+    OpBuilder& b = ctx.builder;
+    MemRefType dataType = MemRefType::get({ShapedType::kDynamic}, elementType);
+    MemRefType cellType = MemRefType::get({}, dataType);
+    mlir::Type i64 = b.getI64Type();
+    Value n = b.create<arith::IndexCastOp>(loc, i64, length);
+    Value one = b.create<arith::ConstantIntOp>(loc, 1, 64);
+    Value minimum = b.create<arith::ConstantIntOp>(loc, kMinCapacity, 64);
+    Value bits = b.create<arith::SubIOp>(
+        loc, b.create<arith::ConstantIntOp>(loc, 64, 64),
+        b.create<math::CountLeadingZerosOp>(loc, b.create<arith::SubIOp>(loc, n, one)));
+    Value power = b.create<arith::ShLIOp>(loc, one, bits);
+    Value small = b.create<arith::CmpIOp>(loc, arith::CmpIPredicate::sle, n, minimum);
+    Value capacity = b.create<arith::SelectOp>(loc, small, minimum, power);
+
+    Value cell = b.create<memref::AllocOp>(loc, cellType, b.getI64IntegerAttr(1));
+    Value buffer = b.create<memref::AllocOp>(
+        loc, dataType, ValueRange(b.create<arith::IndexCastOp>(loc, b.getIndexType(), capacity).getResult()));
+    b.create<memref::StoreOp>(loc, resized(buffer, length, loc), cell);
+    return cell;
+}
 
 Value MLIRListManager::create(mlir::Type elementType, llvm::ArrayRef<Value> elements,
                               Location loc) {

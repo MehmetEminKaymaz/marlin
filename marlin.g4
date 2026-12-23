@@ -147,6 +147,7 @@ forStatement
 // -a[0] ifadesi (-a)[0], !f(x) ifadesi (!f)(x) olarak ayrışır.
 expression
     : expression '[' exprList ']'                                   #ArrayAccessExpr   // dizi[i], matris[i, j]
+    | expression '[' sliceList ']'                                  #SliceExpr         // m[1:3, :], m[:, j]
     | expression '(' exprList? ')'                                  #FunctionCallExpr
     | expression '.' IDENTIFIER                                     #MemberAccessExpr  // f().x  (p.x: qualifiedName)
     | 'marl' expression                                             #MarlExpr          // marl f(x): yeni görev
@@ -170,6 +171,20 @@ expression
 
 exprList
     : expression (',' expression)*
+    ;
+
+// Dilim: en az bir öğe aralıktır (a:b, :b, a:, :); diğerleri tek indeks.
+sliceList
+    : (expression ',')* sliceRange (',' sliceItem)*
+    ;
+
+sliceItem
+    : sliceRange
+    | expression
+    ;
+
+sliceRange
+    : (start=expression)? ':' (end=expression)?
     ;
 
 lambdaExpr

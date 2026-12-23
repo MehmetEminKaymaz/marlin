@@ -77,7 +77,7 @@ void Sema::checkGpuBuiltin(FunctionCallExpr* call, const std::string& name) {
                 error(call, "GPU'da calisan paralel dongunun icinde '" + name + "' kullanilamaz");
             return;
         case Builtin::Zeros: case Builtin::Ones: case Builtin::Fill:
-        case Builtin::Matmul: case Builtin::Transpose: case Builtin::Sum:
+        case Builtin::Matmul: case Builtin::Transpose: case Builtin::Sum: case Builtin::Reshape:
             noteGpuWork("matris kullaniyor");
             // Sonucu matris olanları checkGpuExpr raporlar; sum sayı döndürür.
             if (inGpuKernel() && call->builtin == Builtin::Sum)

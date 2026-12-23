@@ -350,6 +350,39 @@ virtual std::any visitArrayAccessExpr(marlinParser::ArrayAccessExprContext *ctx)
     return static_cast<Expression*>(access);
 }
 
+virtual std::any visitSliceExpr(marlinParser::SliceExprContext *ctx) override {
+    auto target = std::unique_ptr<Expression>(std::any_cast<Expression*>(visit(ctx->expression())));
+    auto slice = new SliceExpr(std::move(target));
+    setLoc(slice, ctx->getStart());
+    auto expr = [&](marlinParser::ExpressionContext* e) {
+        return e ? std::unique_ptr<Expression>(std::any_cast<Expression*>(visit(e))) : nullptr;
+    };
+    auto range = [&](marlinParser::SliceRangeContext* r) {
+        SliceExpr::Item item;
+        item.range = true;
+        item.start = expr(r->start);
+        item.end = expr(r->end);
+        slice->items.push_back(std::move(item));
+    };
+    auto* list = ctx->sliceList();
+    for (auto* e : list->expression()) {
+        SliceExpr::Item item;
+        item.start = expr(e);
+        slice->items.push_back(std::move(item));
+    }
+    range(list->sliceRange());
+    for (auto* item : list->sliceItem()) {
+        if (item->sliceRange()) {
+            range(item->sliceRange());
+        } else {
+            SliceExpr::Item index;
+            index.start = expr(item->expression());
+            slice->items.push_back(std::move(index));
+        }
+    }
+    return static_cast<Expression*>(slice);
+}
+
 virtual std::any visitFunctionCallExpr(marlinParser::FunctionCallExprContext *ctx) override {
     auto target = std::unique_ptr<Expression>(std::any_cast<Expression*>(visit(ctx->expression())));
     auto call = new FunctionCallExpr(std::move(target));

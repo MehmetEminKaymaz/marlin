@@ -32,6 +32,17 @@ bool isContiguous(Value value) {
     return type && type.getRank() >= 1 && type.getLayout().isIdentity();
 }
 
+// (d0, ..., dn-1) -> (dn-r, ..., dn-1): sonucun son r boyutu.
+bool isTrailingProjection(AffineMap map) {
+    const unsigned dims = map.getNumDims(), results = map.getNumResults();
+    if (map.getNumSymbols() != 0 || results == 0 || results > dims) return false;
+    for (unsigned r = 0; r < results; ++r) {
+        auto dim = dyn_cast<AffineDimExpr>(map.getResult(r));
+        if (!dim || dim.getPosition() != dims - results + r) return false;
+    }
+    return true;
+}
+
 bool insideUserParallel(Operation* op) {
     return op->getParentOfType<scf::ParallelOp>() != nullptr;
 }
@@ -40,8 +51,13 @@ bool isElementwise(linalg::GenericOp op) {
     if (!op.hasPureBufferSemantics() || op.getNumLoops() == 0) return false;
     if (!llvm::all_of(op.getIteratorTypesArray(),
                       [](utils::IteratorType t) { return t == utils::IteratorType::parallel; })) return false;
-    if (!llvm::all_of(op.getIndexingMapsArray(), [](AffineMap map) { return map.isIdentity(); }))
-        return false;
+    // Girdiler: özdeş ya da yayınlanan (sonucun son boyutları; tek boyutlu
+    // görünümde i % girdinin eleman sayısı). Çıktı özdeş.
+    auto maps = op.getIndexingMapsArray();
+    for (auto [index, map] : llvm::enumerate(maps)) {
+        if (map.isIdentity()) continue;
+        if (index >= op.getNumDpsInputs() || !isTrailingProjection(map)) return false;
+    }
     if (!llvm::all_of(op->getOperands(), isContiguous)) return false;
     // Gövde eleman indeksine bakıyorsa (linalg.index) tek boyutlu indeks
     // ondan farklıdır.
@@ -98,11 +114,18 @@ void parallelizeGeneric(linalg::GenericOp op) {
 
     Block& body = op.getRegion().front();
     const unsigned inputs = op.getNumDpsInputs();
+    // Yayınlanan girdinin eleman sayısı (döngüden önce).
+    auto maps = op.getIndexingMapsArray();
+    llvm::SmallVector<Value, 4> repeat(flat.size());
+    for (unsigned k = 0; k < inputs; ++k)
+        if (!maps[k].isIdentity()) repeat[k] = b.create<memref::DimOp>(loc, flat[k], 0);
     buildLoops(b, loc, total, [&](OpBuilder& nested, Value i) {
         IRMapping mapping;
-        for (auto [operand, argument] : llvm::zip(flat, body.getArguments()))
-            if (!argument.use_empty())
-                mapping.map(argument, nested.create<memref::LoadOp>(loc, operand, ValueRange{i}));
+        for (auto [k, operand, argument] : llvm::enumerate(flat, body.getArguments())) {
+            if (argument.use_empty()) continue;
+            Value at = repeat[k] ? nested.create<arith::RemUIOp>(loc, i, repeat[k]).getResult() : i;
+            mapping.map(argument, nested.create<memref::LoadOp>(loc, operand, ValueRange{at}));
+        }
         for (Operation& inner : body.without_terminator()) nested.clone(inner, mapping);
         auto yield = cast<linalg::YieldOp>(body.getTerminator());
         for (auto [index, value] : llvm::enumerate(yield.getValues()))

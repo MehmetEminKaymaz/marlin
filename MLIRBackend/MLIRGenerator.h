@@ -176,6 +176,7 @@ public:
     void visit(Identifier* node) override;
     void visit(ListLiteral* node) override;
     void visit(ArrayAccessExpr* node) override;
+    void visit(SliceExpr* node) override;
     void visit(FunctionCallExpr* node) override;
     void visit(MemberExpr* node) override;
     void visit(MarlExpr* node) override;

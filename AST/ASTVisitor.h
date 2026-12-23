@@ -15,6 +15,7 @@ class StringLiteral;
 class Identifier;
 class ListLiteral;
 class ArrayAccessExpr;
+class SliceExpr;
 class FunctionCallExpr;
 class MemberExpr;
 class MarlExpr;
@@ -50,6 +51,7 @@ public:
     virtual void visit(Identifier* node) = 0;
     virtual void visit(ListLiteral* node) = 0;
     virtual void visit(ArrayAccessExpr* node) = 0;
+    virtual void visit(SliceExpr* node) = 0;
     virtual void visit(FunctionCallExpr* node) = 0;
     virtual void visit(MemberExpr* node) = 0;
     virtual void visit(MarlExpr* node) = 0;

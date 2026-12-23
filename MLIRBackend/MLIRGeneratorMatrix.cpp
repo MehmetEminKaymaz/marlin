@@ -293,6 +293,36 @@ void MLIRGenerator::emitMatrixBuiltin(FunctionCallExpr* node) {
     auto& args = node->arguments;
     mlir::Type i64 = ctx.builder.getI64Type();
 
+    // İndirgemeler: f(m) bütün elemanlar, f(m, k) k. boyut boyunca (bkz.
+    // MLIRMatrixManager.cpp, "İndirgemeler"). sum(m) aşağıda.
+    const bool reduction = node->builtin == Builtin::Min || node->builtin == Builtin::Max ||
+                           node->builtin == Builtin::Mean || node->builtin == Builtin::ArgMin ||
+                           node->builtin == Builtin::ArgMax ||
+                           (node->builtin == Builtin::Sum && args.size() == 2);
+    if (reduction) {
+        using Reduction = MLIRMatrixManager::Reduction;
+        Reduction kind = Reduction::Sum;
+        switch (node->builtin) {
+            case Builtin::Min: kind = Reduction::Min; break;
+            case Builtin::Max: kind = Reduction::Max; break;
+            case Builtin::Mean: kind = Reduction::Mean; break;
+            case Builtin::ArgMin: kind = Reduction::ArgMin; break;
+            case Builtin::ArgMax: kind = Reduction::ArgMax; break;
+            default: break;
+        }
+        const SemType& elem = args[0]->type.elementType();
+        const bool isUnsigned = elem.isInt() && !elem.isSigned;
+        mlir::Value input = emitExpr(args[0].get());
+        if (args.size() == 1) {
+            lastValue = matrixManager.reduceAll(input, kind, isUnsigned, typeManager.convert(node->type), loc);
+            return;
+        }
+        const auto axis = static_cast<unsigned>(static_cast<IntegerLiteral*>(args[1].get())->value);
+        setMatrixResult(matrixManager.reduceAxis(input, axis, kind, isUnsigned,
+                                                 typeManager.convert(node->type.elementType()), loc));
+        return;
+    }
+
     switch (node->builtin) {
         // zeros(d1, ..., dn) / ones(...) / fill(d1, ..., dn, deger)
         case Builtin::Zeros: case Builtin::Ones: case Builtin::Fill: {
@@ -339,11 +369,68 @@ void MLIRGenerator::emitMatrixBuiltin(FunctionCallExpr* node) {
             return;
         }
 
+        case Builtin::Reshape: {
+            mlir::Value input = emitExpr(args[0].get());
+            llvm::SmallVector<mlir::Value, 4> sizes;
+            for (size_t i = 1; i < args.size(); ++i)
+                sizes.push_back(toIndex(emitExpr(args[i].get()), args[i]->type, loc));
+            setMatrixResult(matrixManager.reshape(input, sizes, node->line, loc));
+            return;
+        }
+
+        // to_matrix(liste) / to_list(v): elemanlar sırayla kopyalanır.
+        case Builtin::ToMatrix: {
+            mlir::Value data = listManager.loadData(emitExpr(args[0].get()), loc);
+            mlir::Value zero = ctx.builder.create<mlir::arith::ConstantIndexOp>(loc, 0);
+            mlir::Value one = ctx.builder.create<mlir::arith::ConstantIndexOp>(loc, 1);
+            mlir::Value sizes[] = {ctx.builder.create<mlir::memref::DimOp>(loc, data, zero)};
+            mlir::Value buffer = matrixManager.allocateIn(
+                sizes, typeManager.convert(node->type.elementType()), /*onDevice=*/false, loc);
+            ctx.builder.create<mlir::scf::ForOp>(
+                loc, zero, sizes[0], one, mlir::ValueRange(),
+                [&](mlir::OpBuilder& b, mlir::Location l, mlir::Value i, mlir::ValueRange) {
+                    b.create<mlir::memref::StoreOp>(l, listManager.loadAt(data, i, l), buffer, mlir::ValueRange(i));
+                    b.create<mlir::scf::YieldOp>(l);
+                });
+            setMatrixResult({matrixManager.toTensor(buffer, /*writable=*/false, loc), buffer});
+            return;
+        }
+        case Builtin::ToList: {
+            mlir::Value buffer = matrixManager.toBuffer(emitExpr(args[0].get()), loc);
+            mlir::Value zero = ctx.builder.create<mlir::arith::ConstantIndexOp>(loc, 0);
+            mlir::Value one = ctx.builder.create<mlir::arith::ConstantIndexOp>(loc, 1);
+            mlir::Value length = ctx.builder.create<mlir::memref::DimOp>(loc, buffer, zero);
+            mlir::Value list = listManager.createWithLength(
+                typeManager.convert(node->type.elementType()), length, loc);
+            mlir::Value data = listManager.loadData(list, loc);
+            ctx.builder.create<mlir::scf::ForOp>(
+                loc, zero, length, one, mlir::ValueRange(),
+                [&](mlir::OpBuilder& b, mlir::Location l, mlir::Value i, mlir::ValueRange) {
+                    mlir::Value v = b.create<mlir::memref::LoadOp>(l, buffer, mlir::ValueRange(i));
+                    listManager.storeAt(data, i, v, l);
+                    b.create<mlir::scf::YieldOp>(l);
+                });
+            lastValue = list;
+            return;
+        }
+
         // sum(a * b) gibi bir çağrıda argüman da aynı işleme katılır: çarpım
         // için ara matris ayrılmaz, tek döngüde çarpılıp toplanır.
         case Builtin::Sum: {
             MatrixExprPlan plan;
             auto root = planMatrixExpr(args[0].get(), plan);
+            // Yayınlamalı ifade (girdilerin boyut sayıları farklı): önce
+            // hesaplanır, sonra toplanır.
+            const bool mixed = llvm::any_of(plan.inputs, [&](mlir::Value input) {
+                return mlir::cast<mlir::ShapedType>(input.getType()).getRank() != args[0]->type.rank;
+            });
+            if (mixed) {
+                mlir::Value value = emitExpr(args[0].get());
+                lastValue = matrixManager.sum(
+                    {value}, typeManager.convert(args[0]->type.elementType()), node->line,
+                    [](mlir::ValueRange elements) { return elements[0]; }, loc);
+                return;
+            }
             lastValue = matrixManager.sum(
                 plan.inputs, typeManager.convert(args[0]->type.elementType()), node->line,
                 [&](mlir::ValueRange elements) { return evalMatrixExpr(*root, elements, loc); },

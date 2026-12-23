@@ -1050,6 +1050,40 @@ void Sema::visit(ArrayAccessExpr* node) {
     if (target.isList()) noteVersionAccess(node);
 }
 
+// m[a:b, j, :]: matrisin bir parçası (yeni matris). Her boyut için bir öğe;
+// tek indeks o boyutu düşürür. Sınırlar çalışırken denetlenir.
+void Sema::visit(SliceExpr* node) {
+    node->type = SemType::Error();
+    SemType target = check(node->target);
+    bool ok = !target.isError();
+    for (auto& item : node->items) {
+        for (ExprPtr* bound : {&item.start, &item.end}) {
+            if (!*bound) continue;
+            SemType t = check(*bound);
+            if (t.isError()) {
+                ok = false;
+            } else if (!t.isInt()) {
+                error(bound->get(), "dilim sinirlari ve indeksleri tamsayi olmali (bulunan: " + t.str() + ")");
+                ok = false;
+            }
+        }
+    }
+    if (!ok) return;
+    if (!target.isMatrix()) {
+        error(node, "dilim (a:b) yalnizca matrislerde kullanilabilir (bulunan: " + target.str() + ")");
+        return;
+    }
+    if (node->items.size() != static_cast<size_t>(target.rank)) {
+        error(node, target.str() + " dilimi her boyut icin bir oge bekler (" + std::to_string(target.rank) +
+                    "; verilen: " + std::to_string(node->items.size()) + "); butun boyut icin ':' yazin");
+        return;
+    }
+    int rank = 0;
+    for (auto& item : node->items) rank += item.range ? 1 : 0;
+    if (gpuFunction) noteGpuWork("matris kullaniyor");
+    node->type = SemType::Matrix(target.elementType(), rank);
+}
+
 // Yerleşik fonksiyon çağrısı: argüman sayısını ve tiplerini denetler,
 // argümanları işlemin beklediği tipe getirir ve sonuç tipini yazar.
 //
@@ -1119,6 +1153,53 @@ void Sema::checkBuiltinCall(FunctionCallExpr* node, const std::string& name,
         error(args[0].get(), "'" + name + "' ilk arguman olarak liste bekler (bulunan: " +
                              args[0]->type.str() + ")");
         return false;
+    };
+
+    // İndirgemeler: sum / min / max / mean / argmin / argmax.
+    //   f(m)      bütün elemanlar → sayı (argmin / argmax: tek boyutlu matris)
+    //   f(m, k)   k. boyut boyunca → bir boyut eksik matris (k sabit)
+    auto checkReduction = [&]() {
+        if (args.empty() || args.size() > 2) {
+            error(node, "'" + name + "' 1 ya da 2 arguman bekler (verilen: " +
+                        std::to_string(args.size()) + ")");
+            return;
+        }
+        if (!ok || !expectMatrix(0)) return;
+        const SemType& m = args[0]->type;
+        const bool isArg = node->builtin == Builtin::ArgMin || node->builtin == Builtin::ArgMax;
+        SemType resultElem = m.elementType();
+        if (node->builtin == Builtin::Mean && !resultElem.isFloat()) resultElem = SemType::Float(64);
+        if (isArg) resultElem = SemType::Int(64);
+        if (gpuFunction) noteGpuWork("matris kullaniyor");
+
+        if (args.size() == 1) {
+            if (isArg && m.rank != 1) {
+                error(args[0].get(), "'" + name + "(m)' tek boyutlu matris bekler (bulunan: " + m.str() +
+                                     "); boyut verin: " + name + "(m, 1)");
+                return;
+            }
+            // sum için checkGpuBuiltin raporlar.
+            if (gpuFunction && inGpuKernel() && node->builtin != Builtin::Sum)
+                error(node, "GPU'da calisan paralel dongunun icinde '" + name + "' kullanilamaz");
+            node->type = resultElem;
+            return;
+        }
+        auto* axis = dynamic_cast<IntegerLiteral*>(args[1].get());
+        if (!axis) {
+            error(args[1].get(), "'" + name + "' boyut numarasi olarak sabit bir tamsayi bekler (or. " +
+                                 name + "(m, 0))");
+            return;
+        }
+        if (m.rank < 2) {
+            error(node, "tek boyutlu matriste boyut verilmez: " + name + "(v)");
+            return;
+        }
+        if (axis->value < 0 || axis->value >= m.rank) {
+            error(axis, m.str() + " icin boyut numarasi 0 ile " + std::to_string(m.rank - 1) +
+                        " arasinda olmali");
+            return;
+        }
+        node->type = SemType::Matrix(resultElem, m.rank - 1);
     };
 
     switch (node->builtin) {
@@ -1207,10 +1288,56 @@ void Sema::checkBuiltinCall(FunctionCallExpr* node, const std::string& name,
             node->type = args[0]->type;
             return;
 
-        case Builtin::Sum:
-            if (!expectArgs(1) || !ok || !expectMatrix(0)) return;
-            node->type = args[0]->type.elementType();
+        case Builtin::Sum: case Builtin::Mean: case Builtin::ArgMin: case Builtin::ArgMax:
+            checkReduction();
             return;
+
+        // reshape(m, d1, ..., dn): elemanlar aynı sırada, yeni şekilde (yeni
+        // matris). Eleman sayısı çalışırken denetlenir.
+        case Builtin::Reshape: {
+            if (args.size() < 2) {
+                error(node, "'reshape' bir matris ve en az bir boyut uzunlugu bekler: reshape(m, 2, 3)");
+                return;
+            }
+            if (!ok || !expectMatrix(0)) return;
+            bool dimsOk = true;
+            for (size_t i = 1; i < args.size(); ++i) {
+                if (args[i]->type.isInt()) continue;
+                error(args[i].get(), "'reshape' boyut olarak tamsayi bekler (bulunan: " +
+                                     args[i]->type.str() + ")");
+                dimsOk = false;
+            }
+            if (!dimsOk) return;
+            if (gpuFunction) noteGpuWork("matris kullaniyor");
+            node->type = SemType::Matrix(args[0]->type.elementType(), static_cast<int>(args.size() - 1));
+            return;
+        }
+
+        // to_matrix(liste): sayı listesinden tek boyutlu matris; to_list(v):
+        // tersi. İkisi de kopyalar (sonuç bağımsızdır).
+        case Builtin::ToMatrix: case Builtin::ToList: {
+            if (!expectArgs(1) || !ok) return;
+            if (gpuFunction) {
+                error(node, "@GPU fonksiyonda '" + name + "' kullanilamaz (listeler CPU'dadir)");
+                return;
+            }
+            const SemType& t = args[0]->type;
+            if (node->builtin == Builtin::ToMatrix) {
+                if (!t.isList() || !t.elementType().isNumeric()) {
+                    error(args[0].get(), "'to_matrix' sayi listesi bekler (bulunan: " + t.str() + ")");
+                    return;
+                }
+                node->type = SemType::Matrix(t.elementType(), 1);
+            } else {
+                if (!t.isMatrix() || t.rank != 1) {
+                    error(args[0].get(), "'to_list' tek boyutlu matris bekler (bulunan: " + t.str() +
+                                         "); once reshape(m, n) ile tek boyuta indirin");
+                    return;
+                }
+                node->type = SemType::List(t.elementType());
+            }
+            return;
+        }
 
         case Builtin::Matmul: {
             // CPU'da matris çarpımı paralel döngüye açılıp çekirdeklere
@@ -1254,6 +1381,11 @@ void Sema::checkBuiltinCall(FunctionCallExpr* node, const std::string& name,
             return;
 
         case Builtin::Min: case Builtin::Max:
+            // min(m) / min(m, k): matris indirgemesi.
+            if (!args.empty() && args[0]->type.isMatrix()) {
+                checkReduction();
+                return;
+            }
             if (!expectArgs(2) || !ok || !expectNumeric()) return;
             node->type = unify(args[0], args[1]);
             return;
@@ -1447,9 +1579,12 @@ void Sema::visit(UnaryExpr* node) {
 }
 
 // Matris içeren + - * /  : işlem ELEMAN ELEMAN yapılır (matris çarpımı için
-// matmul kullanılır). Karşı taraf aynı boyutta bir matris ya da bir sayı
-// (her elemana uygulanır) olabilir. Sonucun eleman tipi iki tarafın ortak
-// tipidir; gerekirse matrisler eleman eleman dönüştürülür.
+// matmul kullanılır). Karşı taraf bir matris ya da bir sayı (her elemana
+// uygulanır) olabilir. Matrislerin boyut sayıları farklıysa az boyutlu olan
+// yayınlanır: son boyutları çoğun son boyutlarıyla aynı uzunlukta olmalıdır
+// ve her baştaki indeks için tekrarlanır (m - ortalama: (n x d) - (d)).
+// Sonucun eleman tipi iki tarafın ortak tipidir; gerekirse matrisler eleman
+// eleman dönüştürülür.
 SemType Sema::checkMatrixBinary(BinaryExpr* node) {
     const SemType lt = node->left->type;
     const SemType rt = node->right->type;
@@ -1464,13 +1599,8 @@ SemType Sema::checkMatrixBinary(BinaryExpr* node) {
         return SemType::Error();
     }
 
-    // İki matris aynı boyut sayısında olmalı (farklı boyut sayıları arasında
-    // işlem henüz yok). Boyutların uzunlukları ise çalışırken denetlenir.
-    if (lt.isMatrix() && rt.isMatrix() && lt.rank != rt.rank) {
-        error(node, "matrislerin boyut sayilari farkli: " + lt.str() + " ve " + rt.str());
-        return SemType::Error();
-    }
-    const int rank = lt.isMatrix() ? lt.rank : rt.rank;
+    // Boyutların uzunlukları çalışırken denetlenir.
+    const int rank = std::max(lt.isMatrix() ? lt.rank : 0, rt.isMatrix() ? rt.rank : 0);
 
     // Sayı literali matrisin eleman tipine uyar (m * 2 → 2 de float olur);
     // kayan nokta literali tamsayı matrisle karşılaşırsa ortak tip kayan nokta.
@@ -1482,10 +1612,9 @@ SemType Sema::checkMatrixBinary(BinaryExpr* node) {
     else if (!rt.isMatrix() && adapts(node->right, rt, le)) elem = le;
     else elem = commonType(le, re);
 
-    const SemType matrixType = SemType::Matrix(elem, rank);
-    coerce(node->left, lt.isMatrix() ? matrixType : elem);
-    coerce(node->right, rt.isMatrix() ? matrixType : elem);
-    return matrixType;
+    coerce(node->left, lt.isMatrix() ? SemType::Matrix(elem, lt.rank) : elem);
+    coerce(node->right, rt.isMatrix() ? SemType::Matrix(elem, rt.rank) : elem);
+    return SemType::Matrix(elem, rank);
 }
 
 void Sema::visit(BinaryExpr* node) {

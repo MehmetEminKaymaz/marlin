@@ -71,6 +71,19 @@ public:
         }
         indentLevel--;
     }
+    void visit(SliceExpr* node) override {
+        printNode("Slice");
+        indentLevel++;
+        if (node->target) node->target->accept(*this);
+        for (auto& item : node->items) {
+            printNode(item.range ? "Range" : "Index");
+            indentLevel++;
+            if (item.start) item.start->accept(*this);
+            if (item.end) item.end->accept(*this);
+            indentLevel--;
+        }
+        indentLevel--;
+    }
     void visit(FunctionCallExpr* node) override {
         printNode("FunctionCall");
         indentLevel++;

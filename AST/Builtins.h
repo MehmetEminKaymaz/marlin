@@ -48,6 +48,12 @@ enum class Builtin {
     Shape,                    // shape(m, i): i. boyutun uzunluğu
     Rows, Cols,               // iki boyutlu matriste shape(m, 0) ve shape(m, 1)
     Matmul, Transpose, Sum,   // matris çarpımı, devrik, elemanların toplamı
+    // İndirgemeler: sum(m) / min(m) / max(m) / mean(m) bütün elemanlar;
+    // sum(m, k) ... k. boyut boyunca (sonuç bir boyut eksik matris).
+    // argmin(v) / argmax(v) en küçük / büyük elemanın indeksi.
+    ArgMin, ArgMax, Mean,
+    Reshape,                  // reshape(m, d1, ..., dn): aynı elemanlar, yeni şekil
+    ToMatrix, ToList,         // to_matrix(liste) → matrix<T, 1>; to_list(v) → list<T>
     // Görevler: await(t) görev bitene kadar bekler ve sonucunu verir.
     Await,
     // Veritabanı: scan(rows) sorgu sonucunun satırlarını struct'lara doldurur
@@ -75,6 +81,8 @@ inline Builtin lookupBuiltin(const std::string& name) {
         {"zeros", Builtin::Zeros}, {"ones", Builtin::Ones},   {"fill", Builtin::Fill},
         {"rows", Builtin::Rows},   {"cols", Builtin::Cols},   {"shape", Builtin::Shape},
         {"matmul", Builtin::Matmul}, {"transpose", Builtin::Transpose}, {"sum", Builtin::Sum},
+        {"argmin", Builtin::ArgMin}, {"argmax", Builtin::ArgMax}, {"mean", Builtin::Mean},
+        {"reshape", Builtin::Reshape}, {"to_matrix", Builtin::ToMatrix}, {"to_list", Builtin::ToList},
         {"await", Builtin::Await},   {"scan", Builtin::Scan},
         {"to_json", Builtin::ToJson}, {"from_json", Builtin::FromJson},
     };

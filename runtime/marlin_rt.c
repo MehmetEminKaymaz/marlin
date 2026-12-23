@@ -96,6 +96,29 @@ _Noreturn void marlin_panic_shape(int32_t line) {
     fail();
 }
 
+// slot 0: her boyutun [başlangıç, bitiş) çifti, slot 1: boyut uzunlukları
+_Noreturn void marlin_panic_slice(int32_t line) {
+    begin_panic();
+    fprintf(stderr, "calisma zamani hatasi (satir %d): dilim sinir disinda ([", (int)line);
+    for (int i = 0; i + 1 < report_count[0]; i += 2)
+        fprintf(stderr, "%s%lld:%lld", i ? ", " : "", report_values[0][i], report_values[0][i + 1]);
+    fputs("], boyut ", stderr);
+    report_print(1, "x");
+    fputs(")\n", stderr);
+    fail();
+}
+
+// slot 0: eski şekil, slot 1: istenen şekil
+_Noreturn void marlin_panic_reshape(int32_t line) {
+    begin_panic();
+    fprintf(stderr, "calisma zamani hatasi (satir %d): reshape eleman sayisini degistiremez (", (int)line);
+    report_print(0, "x");
+    fputs(" -> ", stderr);
+    report_print(1, "x");
+    fputs(")\n", stderr);
+    fail();
+}
+
 _Noreturn void marlin_panic_matmul(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): matmul icin boyutlar uygun degil (", (int)line);

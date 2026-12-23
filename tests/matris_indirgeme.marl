@@ -1,0 +1,82 @@
+// Matris indirgemeleri: sum / min / max / mean bütün elemanlar ve bir boyut
+// boyunca, argmin / argmax (eşitlikte en küçük indeks), işaretsiz tamsayılar,
+// büyük matris (boyut parçalara bölünür), boş boyut; reshape; to_matrix /
+// to_list. Görevden çağrılan fonksiyonda da çalışır.
+// output: 5.0 7.0 9.0
+// output: 9.0 12.0
+// output: 1.0 6.0 3.5 21.0
+// output: 1.0 2.0 3.0
+// output: 5.0 6.0
+// output: 0 1
+// output: 1 0 1
+// output: 1 4 2.8 1
+// output: 2.5 6 1 2
+// output: 10 250 2 0
+// output: 1.0 5.0
+// output: 3.0 4.0
+// output: 2.0 6.0
+// output: 7.5 3
+// output: 3 7.0
+// output: 1000 999
+// output: 1000000.0 2999997.0 500000.0 -999999.0
+// output: 3499998.0 14 2904760
+// output: -0.5 7.5 0.5 -2.0
+// output: 2 4 24.0 1.0
+// output: 0.0 0
+// output: 2 9.0
+// output: 26.0
+func gorev(matrix<float64> m) -> float64 {
+    return sum(sum(m, 0)) + max(m) - min(m) + mean(m, 1)[0] - mean(m, 1)[0];
+}
+
+func main() -> void {
+    matrix<float64> m = [[1.0, 5.0, 3.0], [4.0, 2.0, 6.0]];
+    print(sum(m, 0));
+    print(sum(m, 1));
+    print(min(m), max(m), mean(m), sum(m));
+    print(min(m, 0));
+    print(max(m, 1));
+    print(argmin(m, 1));
+    print(argmax(m, 0));
+    matrix<float64, 1> v = [3.0, 1.0, 4.0, 1.0, 5.0];
+    print(argmin(v), argmax(v), mean(v), argmin(v * 0.0 + 1.0) + 1);
+    matrix<int> mi = [[1, 2], [3, 4]];
+    print(mean(mi), sum(mi, 0)[1], min(mi), max(mi, 1)[0]);
+    matrix<uint8, 1> u = [200, 10, 250];
+    print(min(u), max(u), argmax(u), argmin(u - u));
+    print(reshape(m, 3, 2));
+    list<float64> l = [1.5, 2.5, 3.5];
+    matrix<float64, 1> lm = to_matrix(l);
+    print(sum(lm), shape(lm, 0));
+    list<float64> back = to_list(lm * 2.0);
+    print(len(back), back[2]);
+    list<int> big = [];
+    for i in 0 .. 1000 { push(big, i); }
+    list<int> b2 = to_list(to_matrix(big));
+    print(len(b2), b2[999]);
+
+    int n = 1000000;
+    matrix<float64> x = zeros(n, 4);
+    parallel for i in 0 .. n {
+        x[i, 0] = 1.0;
+        x[i, 1] = i % 7;
+        x[i, 2] = 0.5;
+        x[i, 3] = -(i % 3);
+    }
+    print(sum(x, 0));
+    print(sum(sum(x, 1)), argmin(sum(x, 1)), sum(argmin(x, 1)));
+    print(min(sum(x, 1)), max(sum(x, 1)), min(x, 0)[2], min(x));
+
+    matrix<float64, 3> t = zeros(2, 3, 4);
+    matrix<float64, 2> t1 = sum(t + 1.0, 1);
+    print(shape(t1, 0), shape(t1, 1), sum(sum(t + 1.0, 2)), max(sum(t + 0.5, 0)));
+
+    // Boş boyut: toplam 0, argmin -1
+    matrix<float64> bos = zeros(2, 0);
+    print(sum(sum(bos, 1)), shape(argmin(bos, 0), 0));
+    print(shape(argmin(bos, 1), 0), sum(argmin(bos, 1)) * -4.5);
+
+    task<float64> g = marl gorev(m);
+    print(await(g));
+    free(l); free(back); free(big); free(b2);
+}

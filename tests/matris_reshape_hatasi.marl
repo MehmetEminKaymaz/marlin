@@ -1,0 +1,9 @@
+// expect: 1
+// output: 6
+// stderr: calisma zamani hatasi (satir 8): reshape eleman sayisini degistiremez (2x3 -> 4x2)
+// reshape eleman sayısını değiştiremez.
+func main() -> void {
+    matrix<int> a = ones(2, 3);
+    print(sum(reshape(a, 6)));
+    print(reshape(a, 4, 2));
+}
