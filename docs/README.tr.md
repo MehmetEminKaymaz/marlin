@@ -264,11 +264,16 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `hatalar_cok_boyutlu.marl` | Boyut sayısıyla ilgili derleme hataları |
 | `paralel.marl` | `parallel for`: liste, dizi ve matrise paralel yazma, iç içe paralel döngü |
 | `hatalar_paralel.marl` | Paralel döngüde yarışa yol açabilecek kullanımların reddedilmesi |
+| `matris_indirgeme.marl` | `sum` / `min` / `max` / `mean` bütün elemanlarda ve bir boyut boyunca, `argmin` / `argmax`, işaretsiz tamsayılar, büyük matris, boş boyut, `reshape`, `to_matrix` / `to_list`, görevden çağrı |
+| `matris_yayinlama_dilim.marl` | Yayınlama (vektör + matris, üç boyutta, büyük matriste paralel yol, yerinde atama) ve dilimler (`a:b`, `:`, tek indeks, ifade sınırları, zincir) |
+| `matris_dilim_sinir.marl`, `matris_reshape_hatasi.marl` | Sınır dışı dilim ve eleman sayısını değiştiren `reshape`: çalışma zamanı mesajları |
+| `hatalar_matris_islemleri.marl` | İndirgeme, dilim ve dönüşüm yerleşiklerinin hatalı kullanımı |
 | `paralel_birikim.marl` | Paralel döngüde birikim: toplam, fark, `min` / `max`, tamsayı tipleri, liste / dizi / matris elemanına (histogram), boş aralık, adımlı aralık ve `continue`, iç içe paralel döngü, liste parametresi, görevden çağrılan fonksiyon, büyük hedef (paralel birleştirme), struct alanı |
 | `hatalar_birikim.marl` | Birikim kurallarının ihlalleri: sayı olmayan hedef, tamsayıya ondalıklı değer, farklı işlemler, hedefin döngüde okunması, biçime uymayan atama, global değişken |
 | `zaman.marl` | `time()` ile süre ölçme; çekirdeklere dağıtılan `matmul` |
 | `gpu.marl` | `@GPU` fonksiyonlar: GPU'da `parallel for`, matris işlemleri, `matmul`, `sum`, CPU ↔ GPU kopyalama |
 | `gpu_birikim.marl` | `@GPU` fonksiyonlarda birikim: toplam, `min` / `max` (tamsayı, `float64`, işaretsiz), küçük ve büyük histogram, tamamı GPU'da k-means, boş girdi |
+| `gpu_matris_islemleri.marl` | `@GPU` fonksiyonlarda indirgemeler, yayınlama, dilim, `reshape`; `matmul`'ün küçük sonuç, bölünmüş iç boyut ve döşemeli yolları (CPU ile karşılaştırma) |
 | `gpu_matmul.marl` | GPU'daki döşemeli `matmul`: döşeme boyutunun katı olmayan boyutlar, tamsayı / `float` / `float64` |
 | `gpu_buyuk.marl` | Aygıtın tek seferde başlatabileceğinden fazla bloklu `parallel for` (17 milyon eleman; Vulkan'da parçalı başlatma) |
 | `hatalar_gpu.marl` | `@GPU` fonksiyonlarda izin verilmeyen kullanımlar |
@@ -659,7 +664,7 @@ Bir istisna: fonksiyona **doğrudan verilen liste literali** (`toplam([1, 2, 3])
 | `matrix<int>` ya da `matrix<int, 2>` | İki boyut: matris (ikisi aynı tiptir) |
 | `matrix<float, 3>` | Üç boyut |
 
-- **Boyut sayısı kaynak kodda sabit bir sayı olmalıdır** (`matrix<int, n>` olmaz) ve tipin parçasıdır: `matrix<int, 2>` ile `matrix<int, 3>` farklı tiplerdir, birbirine atanamaz, aralarında işlem yapılamaz.
+- **Boyut sayısı kaynak kodda sabit bir sayı olmalıdır** (`matrix<int, n>` olmaz) ve tipin parçasıdır: `matrix<int, 2>` ile `matrix<int, 3>` farklı tiplerdir, birbirine atanamaz. (Aralarındaki eleman eleman işlemler için bkz. yayınlama.)
 - **Her boyutun uzunluğu ise çalışırken belli olur:** `zeros(n, m, k)` yazılabilir.
 - **İndeksleme boyut sayısı kadar indeks ister:** `v[i]`, `m[i, j]`, `t[i, j, k]`.
 - **`matmul`, `transpose`, `rows`, `cols` yalnızca iki boyutlu matrislerde çalışır.** Diğer her şey (eleman eleman işlemler, `sum`, `print`, `shape`) her boyut sayısında çalışır.
@@ -667,6 +672,7 @@ Bir istisna: fonksiyona **doğrudan verilen liste literali** (`toplam([1, 2, 3])
 - Tek boyutlu matris ile liste farklı şeylerdir: `list<float>` büyüyen bir kaptır ve başvurudur; `matrix<float, 1>` sabit uzunlukta bir vektördür ve değerdir.
 
 - **`+ - * /` eleman eleman çalışır.** `a * b` karşılıklı elemanları çarpar; matris çarpımı için `matmul(a, b)` kullanılır. Karşı taraf bir sayıysa her elemana uygulanır (`a * 2`, `a + 1`).
+- **Yayınlama:** boyut sayıları farklı iki matris arasında az boyutlu olan, çok boyutlunun son boyutları boyunca tekrarlanır. Az boyutlunun boyutları çok boyutlunun SON boyutlarıyla aynı uzunlukta olmalıdır: `(n x d) - (d)` her satırdan aynı vektörü çıkarır (`x - mean(x, 0)` sütunları ortalar), `(2 x 3 x 4) * (3 x 4)` her dilimi aynı matrisle çarpar. Sonuç çok boyutlunun şeklindedir. NumPy'den farklı olarak uzunluğu 1 olan boyut yayınlanmaz: satırlara ayrı ayrı işlem için `transpose(transpose(x) / s)` yazılabilir.
 - **Matrisler değer olarak davranır.** `matrix<int> b = a;` bir kopya oluşturur; `b`'yi değiştirmek `a`'yı etkilemez. (Listelerde durum tersidir: onlar başvurudur.) Bir işlemin sonucu her zaman yeni bir matristir: `a = a + b` yazınca `a` yeni sonucu gösterir.
 - **Fonksiyona verilen matris kopyalanmaz ama fonksiyon onu değiştiremez.** Değiştirmek gerekiyorsa içeride bir kopya alınır: `matrix<int> m = parametre;`.
 - **Bir ifadedeki eleman eleman işlemler tek seferde hesaplanır.** `a + b * 2 - c` üç ayrı döngü ve iki geçici matris yerine tek döngü olur. `sum(a * b)` de çarpım için matris ayırmaz. Bu yüzden işlemi tek ifadede yazmak, ara değişkenlere bölmekten daha hızlıdır. Sonuç bir değişkene atanırken (`x = x * 0.5 + b`) yeni matris ayrılmaz; değişkenin kendi belleğine yazılır.
@@ -676,6 +682,37 @@ Bir istisna: fonksiyona **doğrudan verilen liste literali** (`toplam([1, 2, 3])
 - **Boyutlar ve indeksler çalışırken denetlenir.** Farklı boyutta iki matrisi toplamak, sınır dışı bir elemana erişmek ya da boyutları uymayan `matmul` programı açıklayıcı bir mesajla durdurur.
 - Matris tanımlarken başlangıç değeri şarttır (`zeros(3, 4)` gibi). `[[1, 2], [3, 4]]` yazımı yalnızca tip belliyken matris olur; iç içelik derinliği boyut sayısı kadar olmalıdır.
 - `print` son boyutu bir satır olarak yazar: vektör tek satır, matris satır satır, üç ve üstü boyutta iki boyutlu dilimler aralarında boş satırla.
+
+**İndirgemeler:**
+
+```
+matrix<float64> x = ...;            // n x d
+float64 toplam = sum(x);            // bütün elemanlar: sum, min, max, mean
+matrix<float64, 1> s = sum(x, 0);   // 0. boyut boyunca: sütun toplamları (d)
+matrix<float64, 1> r = max(x, 1);   // 1. boyut boyunca: satırların en büyüğü (n)
+matrix<int64, 1> a = argmin(x, 1);  // her satırın en küçük elemanının sütunu
+int64 i = argmax(v);                // vektörde en büyük elemanın indeksi
+```
+
+- `sum`, `min`, `max`, `mean`: tek argümanla bütün elemanlar (sayı döner), ikinci argümanla o boyut boyunca (bir boyut eksik matris döner). Boyut numarası sabit olmalıdır. `mean` tamsayı matriste `float64` döner.
+- `argmin` / `argmax`: tek argümanlısı yalnızca vektörde; matriste boyut verilir (`argmin(d, 1)`: k-means'te her noktanın en yakın merkezi). Sonuç `int64`; eşitlikte en küçük indeks; boş boyutta -1.
+- Boş boyutun toplamı 0, ortalaması NaN; en küçüğü +sonsuz (tamsayıda tipin en büyük değeri), en büyüğü -sonsuz.
+- Sonuç her çalıştırmada aynıdır (GPU'da da): büyük matrislerde boyut parçalara bölünür, parçalar sabit sırayla birleşir.
+
+**Dilim, şekil ve listeye dönüşüm:**
+
+```
+matrix<float64> ust = x[0:10, :];           // ilk 10 satır (yeni matris)
+matrix<float64, 1> sutun = x[:, 2];         // 2. sütun: tek indeks o boyutu düşürür
+matrix<float64, 1> satir = x[i, 1:];        // i. satırın 1. sütundan sonrası
+matrix<float64> m = reshape(v, 3, 4);       // aynı elemanlar (satır sırasıyla), yeni şekil
+matrix<float64, 1> w = to_matrix(liste);    // list<sayı> → vektör
+list<float64> l = to_list(w);               // vektör → yeni liste (free ile bırakılır)
+```
+
+- Dilim her boyut için bir öğe ister: `a:b` (`a` dahil, `b` hariç; `a` yazılmazsa 0, `b` yazılmazsa boyutun sonu), `:` bütün boyut, tek indeks o boyutu sonuçtan çıkarır. Sınırlar çalışırken denetlenir. Sonuç her zaman yeni bir matristir (dilime atama, `x[0:2, :] = ...`, şimdilik yok).
+- `reshape` eleman sayısını değiştiremez; değişirse program mesajla durur.
+- `to_matrix` / `to_list` CPU'da çalışır (`@GPU` fonksiyonda listeler yoktur).
 
 **Stringler**
 
@@ -1207,7 +1244,8 @@ func main() -> void {
 - **Matrisler ekran kartının belleğinde yaşar.** Fonksiyon `@CPU` tarafından çağrıldığında matris parametreleri GPU'ya kopyalanır, dönen matris CPU'ya geri kopyalanır. Çağıran, sonuç hazır olana kadar bekler. Bir `@GPU` fonksiyon başka bir `@GPU` fonksiyonu çağırdığında kopyalama olmaz.
 - **`parallel for` ve matris işlemleri GPU'da çalışır** (`a + b`, `matmul`, `transpose`, `zeros`, `sum` ...). `parallel for`un her yinelemesi ayrı bir GPU iş parçacığıdır.
 - **Birikim GPU'da da çalışır** (`toplam = toplam + ...`, `merkez[j, 0] = merkez[j, 0] + ...`, `min`, `max`; bkz. paralel döngü). Hedef en çok 128 elemanlıysa her iş parçacığı birden çok yinelemeyi kendi kopyasında biriktirir, kopyalar blokta birleşir ve blokun sonucu hedefe tek atomik işlemle eklenir; daha büyük hedeflere iş parçacıkları doğrudan atomik olarak ekler. Böylece k-means gibi algoritmaların tamamı GPU'da çalışabilir.
-- **`matmul` GPU'da kendi döşemeli çekirdeğiyle çalışır:** matrisler parça parça GPU'nun hızlı paylaşımlı belleğine alınır, her iş parçacığı sonucun 4x4'lük bir parçasını hesaplar. Aynı çarpımı `parallel for` ile elle yazmaktan çok daha hızlıdır (RTX 4060'ta 4096x4096 `float` çarpımı: `matmul` 35 ms, elle yazılmış düz döngü 270 ms).
+- **İndirgemeler, yayınlama, dilim ve `reshape` de GPU'da çalışır** (`sum(x, 0)`, `argmin(d, 1)`, `x - mean(x, 0)`, `x[a:b, :]`).
+- **`matmul` GPU'da kendi döşemeli çekirdeğiyle çalışır:** matrisler parça parça GPU'nun hızlı paylaşımlı belleğine alınır, her iş parçacığı sonucun 4x4'lük bir parçasını hesaplar. Aynı çarpımı `parallel for` ile elle yazmaktan çok daha hızlıdır (RTX 4060'ta 4096x4096 `float` çarpımı: `matmul` 35 ms, elle yazılmış düz döngü 270 ms). Sonucu az elemanlı çarpımlarda başka yollar kullanılır: sonuç en çok 4096 elemanlıysa (ör. `(8 x 1M) * (1M x 4)`) her eleman iç boyut boyunca parçalara bölünen bir toplamdır (döşeme işlemlerin çoğunu boşa harcardı: 39 ms → 2.3 ms); döşeme sayısı azsa iç boyut bloklar arasında bölünür. İkisinde de ara sonuçlar sabit sırayla toplanır.
 - **Geri kalan sıralı kod CPU'da çalışır** ve yalnızca GPU'ya sırayla iş verir. Yukarıdaki `for k` döngüsü böyledir: veri 100 tur boyunca GPU'da kalır.
 
 Kurallar (derleyici denetler):
@@ -1284,6 +1322,8 @@ Küçük `@GPU` çağrıların sabit bir maliyeti vardır (GPU'ya ve geri kopyal
 | Uzunluk | `len(x)` — liste, dizi ya da string; sonuç `int64` |
 | Matris oluşturma | `zeros(d1, ..., dn)` `ones(d1, ..., dn)` `fill(d1, ..., dn, deger)` — her boyut için bir uzunluk |
 | Matris işlemleri | `sum(a)` `shape(a, i)` — her boyut sayısında |
+| İndirgemeler | `sum min max mean` (`f(a)` bütün elemanlar, `f(a, k)` k. boyut boyunca), `argmin argmax` |
+| Şekil ve dönüşüm | `a[i:j, :]` (dilim), `reshape(a, d1, ..., dn)`, `to_matrix(liste)`, `to_list(v)` |
 | Yalnızca iki boyutta | `matmul(a, b)` `transpose(a)` `rows(a)` `cols(a)` |
 
 **Süre ölçmek:**
