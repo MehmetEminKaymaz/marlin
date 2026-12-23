@@ -6,6 +6,7 @@
 #include "NestedParallel.h"
 #include "ParallelMatmul.h"
 #include "ListRealloc.h"
+#include "BoundsCheckElim.h"
 #include "ParallelAccumulate.h"
 #include "ParallelElementwise.h"
 #include "ReproducibleSum.h"
@@ -371,6 +372,10 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     //    Tensor seviyesinde çalışacak dönüşümler (döşeme, füzyon ...) bu
     //    adımdan ÖNCE eklenmelidir.
     pm.addPass(mlir::bufferization::createOneShotBufferizePass());
+    //    Döngü sınırından belli olan matris indeks denetimleri kaldırılır
+    //    (for i in 0 .. rows(x) içinde x[i, ...]; bkz. BoundsCheckElim.h).
+    //    Tensor'lar belleğe yerleştikten sonra: boyutlar artık memref.dim.
+    pm.addPass(createBoundsCheckElimPass());
 
     // G1 — linalg işlemleri hâlâ dururken çalışmalı: @GPU fonksiyonlardakiler
     //      paralel döngüye, oradan GPU çekirdeğine çevrilir.

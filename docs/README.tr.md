@@ -256,6 +256,7 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `matrisler.marl` | `matrix<T>`: oluşturma, eleman eleman işlemler, `matmul`, değer davranışı |
 | `matris_boyut_uyusmazligi.marl` | Farklı boyutta matrisler toplanınca programın mesajla durması |
 | `matris_sinir_disi.marl` | Sınır dışı matris indeksinde programın mesajla durması |
+| `sinir_denetimi_kaldirma.marl`, `sinir_denetimi_baska_matris.marl`, `sinir_denetimi_degisen_sinir.marl`, `sinir_denetimi_hesaplanan_indeks.marl` | Döngü sınırı matrisin boyutu olan erişimlerde denetimin kalkması (sıralı ve paralel döngü, `zeros(n)` ile ayrılan matris, adımlı döngü, boş matris) sonuçları değiştirmez; sınır başka matrisin boyutuysa, sınır değişkeni sonradan değiştiyse ya da indeks hesaplanmışsa hata aynı turda aynı mesajla verilir |
 | `matris_matmul_boyut.marl` | Boyutları uygun olmayan `matmul` |
 | `hatalar_matris.marl` | Matrislerin hatalı kullanımı |
 | `cok_boyutlu.marl` | `matrix<T, N>`: vektör, üç ve dört boyut, `shape`, çok seviyeli literal |
@@ -539,6 +540,7 @@ cmake-build-debug/marlin deneme.marl --emit=llvm-ir -O2 -o o2.ll
 | Paralel eleman eleman işlemler | `LLVMBackend/ParallelElementwise.cpp` | Eleman eleman ifadeler, kopya ve `fill` matris tek boyutlu görülerek tek döngü olur; 2^20 elemandan (1024x1024) büyük matrislerde 64K'lık parçalar çekirdeklere dağıtılır. Küçük matrisler sıralı kalır (görev açmak onlarca mikrosaniye sürer). Büyük matrislerde iş bellek hızıyla sınırlıdır: kazanç makinenin bellek bant genişliğine bağlıdır |
 | Tekrarlanabilir paralel `sum` | `LLVMBackend/ReproducibleSum.cpp` | Matris toplamı 4096'lık bloklara bölünür, bloklar çekirdeklere dağıtılır; blok içinde 8 kanallı vektörle toplanır. Toplama sırası sabittir (bkz. matrisler bölümü, "`sum` her zaman aynı sonucu verir"): sonuç iş parçacığı sayısından ve işlemciden bağımsız, her çalıştırmada aynıdır |
 | Tekrarlanabilir paralel birikim | `LLVMBackend/ParallelAccumulate.cpp` | Paralel döngüdeki birikimler (`toplam = toplam + ...`, histogram) atomik işlemle değil parçalara özel kopyalarla yapılır: yinelemeler en çok 256 parçaya bölünür, kopyalar parça sırasıyla birleşir (16384 elemandan büyük hedeflerde birleştirme de paraleldir). Sonuç çekirdek sayısından bağımsızdır ve atomik işlemin çekirdekler arası beklemesi yoktur |
+| Döngü sınırından belli matris denetimleri | `LLVMBackend/BoundsCheckElim.cpp` | `for i in 0 .. rows(x)` (ya da `n = rows(x)`, `a = zeros(n)` ile `0 .. n`) içindeki `x[i, ...]` / `a[i]` erişimlerinde indeks denetimi kalkar. Sıralı döngülerde bunu LLVM de çoğu zaman yapar; paralel döngünün gövdesi ayrı fonksiyona taşındığı için orada yapamaz: k-means'in paralel atama adımı ~%30 hızlandı. Başka matrisin boyutuyla sınırlı, hesaplanan ya da veriden gelen indeksler denetlenmeye devam eder |
 | Küçük map yuvası, ucuz hash | `runtime/marlin_map.c`, `LLVMBackend/RuntimeInline.cpp` | Anahtar tablosunun yuvası 16 bayt (anahtar, satır; satır alanı boş/silinmiş durumunu da taşır); string anahtarların hash'leri ayrı dizide. Tamsayı hash'i tek çarpma (`x ^= x>>32; x *= C; x ^= x>>32`). Tablo yarı boyutta: daha az önbellek kaçırması ve büyürken daha az sayfa (map benchmark'ında sayfa hatası ~6900 → ~2200, süre 1.5 kat kısa) |
 | Liste büyütme | `MLIRListManager::push`, `LLVMBackend/ListRealloc.cpp` | Dolu liste iki katına C'nin `realloc`'u ile büyür: blok çoğu zaman yerinde büyür, büyük bloklar kopyalanmadan taşınır (MLIR'in açılımı her seferinde ayır-kopyala-bırak yapardı). Doluluk denetimi `(n ^ (n-1)) > n-1` biçimindedir; `(n & (n-1)) == 0` LLVM'de bit sayımına çevrilir ve popcnt'siz genel x86-64'te her `push`'ta ~20 komut olurdu. Liste hücresi hizalanmış adres hesabı (inttoptr) olmadan ayrılır; LLVM hücrenin nereden geldiğini görür ve döngüdeki `push`'un uzunluk yazmasını döngü dışına alabilir |
 | Blok birleştirmeyen vector → llvm | `LLVMBackend/VectorToLLVM.cpp` | MLIR'in pass'inin aynısı, yalnızca "özdeş blokları birleştir" kapalı. Birleştirme `if c { lo = i } else { hi = j }` dallarını seçilmiş adrese yazan tek bloğa indiriyor, LLVM de bu değişkenleri yazmaca alamıyordu |
@@ -1410,6 +1412,7 @@ LLVMBackend/        MLIR → çalıştırılabilir dosya
   GpuSpirv.*          çekirdeklerin Vulkan (SPIR-V) sürümü; PTX ile birlikte programa gömülen paket
   ParallelMatmul.*    CPU'da matris çarpımını çekirdeklere dağıtır
   ParallelAccumulate.* CPU'da paralel döngü birikimlerini parçalara özel kopyalarla yapar
+  BoundsCheckElim.*   döngü sınırından belli olan matris indeks denetimlerini kaldırır
   NativeCodegen.*     Optimizasyon, nesne dosyası, bağlama
 
 Lsp/                Dil sunucusu (marlin --lsp; editör eklentisi kullanır)

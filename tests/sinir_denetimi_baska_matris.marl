@@ -1,0 +1,14 @@
+// expect: 1
+// output: 1.0
+// output: 4.0
+// stderr: calisma zamani hatasi (satir 12): matris indeksi sinir disinda (indeks [2], boyut 2)
+// Döngü sınırı başka bir matrisin boyutuysa denetim kalır: hata tam o turda,
+// aynı mesajla verilir.
+func main() -> void {
+    matrix<float64, 1> a = [1.0, 2.0, 3.0];
+    matrix<float64, 1> b = [1.0, 2.0];
+    int n = shape(a, 0);
+    for i in 0 .. n {
+        print(b[i] * a[i]);
+    }
+}
