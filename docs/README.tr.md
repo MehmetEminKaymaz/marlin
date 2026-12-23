@@ -316,6 +316,7 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `string_sayac_paralel.marl` | Atomik olmayan sayaç: paralel döngüden (ve sıralı koddan da) çağrılan fonksiyonlarda bütün çekirdekler aynı stringlerin sayacını değiştirir; sonuçlar ve sızıntı denetimi |
 | `string_ekleme.marl` | Yerinde ekleme ve sayaçsız okuma: başka yerin tuttuğu string değişmez (değişken, parametre, liste elemanı, struct kopyası), `s = s + s`, aynı deyimde eleman çıkaran çağrı, paralel döngüde okuma; sızıntı yok |
 | `tamsayi_sinirlari.marl`, `hatalar_tamsayi_sabiti.marl` | Tamsayı sabitlerinin sınırları: uint64'ün en büyüğü, int64'ün en küçüğü / en büyüğü, int64'e sığmayan sabitin varsayılan tipi (uint64), küçük tiplerin sınırları; sığmayan ya da 2^64'ten büyük sabitte derleme hatası |
+| `bilimsel_gosterim.marl`, `hatalar_bilimsel_gosterim.marl` | Üslü ondalık sabitler (`1.5e3`, `2.5E-3`, `2e10`, `1e300`, `1.5e-300`): değerleri, sıfıra yuvarlanan çok küçük sabit; `float64`'e sığmayan sabitte, dizi boyutu ve matris boyut sayısı olarak üslü sabitte derleme hatası |
 | `nan_karsilastirma.marl` | IEEE 754 karşılaştırmaları: NaN ile `!=` true, diğerleri false (`float64` ve `float`), sonsuzluk, `a != b` ile `!(a == b)` aynı, döngü koşulunda `x != x` |
 | `fast_math.marl` | `--fast-math` ile (`// flags:`): vektörleşen indirgeme döngüsü, NaN / sonsuzluk karşılaştırmaları, `sum()`'ın `--fast-math` olmadan çıkan sonucun bitlerine eşit olması |
 | `cpu_surumleri.marl` | İşlemciye göre seçilen fonksiyon kopyaları (`// cpu: generic`): vektörleşen tamsayı ve ondalık döngüleri (ondalık toplamın son basamağı dahil), matris işlemleri, özyinelemeli döngülü fonksiyon, fonksiyon değeri olarak dağıtıcı; generic ve x86-64-v3 kopyaları aynı çıktıyı vermeli |
@@ -637,6 +638,8 @@ func main() -> void {
 ```
 
 **Tipler:** `int8` `int16` `int` `int64`, `uint8` `uint16` `uint` `uint64`, `float` (32 bit) `float64`, `bool`, `char`, `string`, sabit boyutlu diziler (`int[5]`), listeler (`list<int>`), map'ler (`map<string, int>`), matrisler (`matrix<float>`), fonksiyon tipleri (`(int) -> int`), struct'lar (`struct Nokta { ... }`).
+
+**Sayı sabitleri:** `42` tamsayıdır (`int`; sığmazsa `int64` / `uint64`). Nokta ya da üs içeren sabit `float64`'tür: `3.14`, `1.5e-3` (= 0.0015), `2E10`, `1e300`. Üslü yazımda nokta gerekmez; `1e3` de ondalıktır (1000.0), bu yüzden dizi boyutu olarak kullanılamaz. `float64`'ün sınırını (yaklaşık 1.8e308) aşan sabit derleme hatasıdır; çok küçük sabit (`1e-400`) 0.0 olur.
 
 **Dizi mi, liste mi?**
 

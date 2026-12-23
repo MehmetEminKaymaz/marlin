@@ -139,7 +139,7 @@
     },
     "numbers": {
       "name": "constant.numeric.marlin",
-      "match": "\\b\\d+(\\.\\d+)?\\b"
+      "match": "\\b\\d+(\\.\\d+)?([eE][+-]?\\d+)?\\b"
     },
     "operators": {
       "patterns": [

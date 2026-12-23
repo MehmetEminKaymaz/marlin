@@ -246,7 +246,7 @@ SemType Sema::resolveType(Type* t) {
                 return SemType::Error();
             }
             if (t->arraySize <= 0) {
-                error(t, "dizi boyutu pozitif olmali");
+                error(t, "dizi boyutu pozitif bir tamsayi olmali");
                 return SemType::Error();
             }
             return SemType::Array(elem, t->arraySize);
@@ -775,7 +775,14 @@ void Sema::visit(IntegerLiteral* node) {
     if (node->exceedsInt64()) node->type = SemType::Int(64, /*isSigned=*/false);
     else node->type = SemType::Int(node->value > INT32_MAX ? 64 : 32);
 }
-void Sema::visit(FloatLiteral* node)   { node->type = SemType::Float(64); }
+void Sema::visit(FloatLiteral* node) {
+    if (node->tooLarge) {
+        error(node, "sayi cok buyuk: ondalik sabit float64 sinirini (yaklasik 1.8e308) asiyor");
+        node->type = SemType::Error();
+        return;
+    }
+    node->type = SemType::Float(64);
+}
 void Sema::visit(BooleanLiteral* node) { node->type = SemType::Bool(); }
 void Sema::visit(CharLiteral* node)    { node->type = SemType::Char(); }
 void Sema::visit(StringLiteral* node)  { node->type = SemType::String(); }

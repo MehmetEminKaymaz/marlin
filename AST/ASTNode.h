@@ -110,6 +110,7 @@ public:
 class FloatLiteral : public Expression {
 public:
     double value;
+    bool tooLarge = false; // sabit float64'e sığmıyor (1e400): Sema hata verir
     explicit FloatLiteral(double v) : value(v) {}
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };

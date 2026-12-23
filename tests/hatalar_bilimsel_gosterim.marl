@@ -1,0 +1,11 @@
+// Üslü yazımla ilgili derleme hataları.
+// error: sayi cok buyuk: ondalik sabit float64 sinirini (yaklasik 1.8e308) asiyor
+// error: dizi boyutu pozitif bir tamsayi olmali
+// error: dizi boyutu pozitif bir tamsayi olmali
+// error: matrisin boyut sayisi 1 ya da daha buyuk bir tamsayi olmali
+func main() -> void {
+    float64 a = 1e400;
+    int[1e3] b;
+    int[2.5] c;
+    matrix<float64, 2e0> m = zeros(2, 2);
+}

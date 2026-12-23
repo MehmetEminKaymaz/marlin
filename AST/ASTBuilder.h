@@ -6,6 +6,8 @@
 #define ASTBUILDER_H
 #include <marlinBaseVisitor.h>
 #include "ASTNode.h"
+#include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 
 
@@ -294,7 +296,14 @@ virtual std::any visitForCollectionStatement(marlinParser::ForCollectionStatemen
 
 virtual std::any visitNumberExpr(marlinParser::NumberExprContext *ctx) override {
     std::string text = ctx->NUMBER()->getText();
-    if (text.find('.') != std::string::npos) return static_cast<Expression*>(new FloatLiteral(std::stod(text)));
+    // Nokta ya da üs (1.5, 2e10, 1.0e-3) içeren sayı float64'tür.
+    if (text.find_first_of(".eE") != std::string::npos) {
+        // strtod: çok küçük değer (1e-400) 0'a ya da alt normale yuvarlanır;
+        // yalnızca taşma (1e400, sonsuz) hatadır.
+        auto* literal = new FloatLiteral(std::strtod(text.c_str(), nullptr));
+        literal->tooLarge = std::isinf(literal->value); // Sema hata verir
+        return static_cast<Expression*>(literal);
+    }
     // Literal her zaman negatif olmayan bir sayıdır (eksi işareti ayrı bir
     // işleçtir); uint64'e kadar her değer okunur: 18446744073709551615 ve
     // -9223372036854775808 (2^63'ün eksilisi) geçerlidir.
@@ -476,7 +485,12 @@ virtual std::any visitArrayOrBaseType(marlinParser::ArrayOrBaseTypeContext *ctx)
     if (ctx->NUMBER()) {
         auto arrType = new Type(TypeKind::Array);
         arrType->elementType = std::move(baseType);
-        arrType->arraySize = std::stoi(ctx->NUMBER()->getText());
+        // Boyut yalnızca rakamlardan oluşan, int'e sığan bir sayı olabilir; değilse
+        // (1.5, 1e3, çok büyük) -1 kalır ve Sema "pozitif tamsayı" hatası verir.
+        const std::string text = ctx->NUMBER()->getText();
+        arrType->arraySize = -1;
+        if (text.find_first_not_of("0123456789") == std::string::npos && text.size() <= 9)
+            arrType->arraySize = std::stoi(text);
         return arrType;
     }
     return baseType.release();
@@ -494,7 +508,7 @@ virtual std::any visitMatrixType(marlinParser::MatrixTypeContext *ctx) override 
     matrixType->rank = 2;
     if (ctx->NUMBER()) {
         std::string text = ctx->NUMBER()->getText();
-        const bool isInteger = text.find('.') == std::string::npos && text.size() <= 3;
+        const bool isInteger = text.find_first_not_of("0123456789") == std::string::npos && text.size() <= 3;
         matrixType->rank = isInteger ? std::stoi(text) : -1;
     }
     return matrixType;

@@ -214,7 +214,7 @@ baseType
 
 // Lexer Rules
 IDENTIFIER: [a-zA-Z_][a-zA-Z_0-9]*;
-NUMBER: [0-9]+ ('.' [0-9]+)?;
+NUMBER: [0-9]+ ('.' [0-9]+)? ([eE] [+-]? [0-9]+)?;   // 1.5e-3, 2E10: üslü yazım her zaman float64
 STRING: '"' (~["\\] | '\\' .)* '"';
 CHAR: '\'' (~['\\] | '\\' .) '\'';
 
