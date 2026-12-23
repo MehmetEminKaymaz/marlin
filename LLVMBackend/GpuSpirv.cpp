@@ -728,6 +728,13 @@ GpuPackages buildGpuPackages(mlir::ModuleOp module, bool noCuda) {
         if (!compiled) package.requirements |= MARLIN_GPU_NO_VULKAN;
         dumpSpirv(dumpDirectory, gpuModule.getName(), package.spirv);
         dumpSpirv(dumpDirectory, (gpuModule.getName() + ".tasinabilir").str(), package.spirvPortable);
+        // Parametre tablosu da: çekirdeği programın dışında (tek başına bir
+        // Vulkan sınayıcısıyla) çalıştırırken yuvaların sırası bundan okunur.
+        if (dumpDirectory && compiled) {
+            std::error_code ec;
+            llvm::raw_fd_ostream table(std::string(dumpDirectory) + "/" + gpuModule.getName().str() + ".tablo", ec);
+            if (!ec) table << package.table;
+        }
         if (debugLevel) {
             llvm::errs() << "SPIR-V " << gpuModule.getName() << ": ";
             if (!compiled) llvm::errs() << "YOK (" << package.error << ")\n";

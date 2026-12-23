@@ -14,12 +14,13 @@
 //                ve kalıcı olarak eşlenir. Programa eşlenen adres verilir:
 //                kopyalama (mgpuMemcpy) GPU'daki işler bittikten sonra düz
 //                memcpy'dir. Aygıtın kendi belleği CPU'ya açıksa
-//                (DEVICE_LOCAL | HOST_VISIBLE) o tercih edilir.
+//                (DEVICE_LOCAL | HOST_VISIBLE) o tercih edilir; önbellekli
+//                (HOST_CACHED) tipi varsa önce o (bkz. kSharedMemory).
 //              * ayrık kart: kartın kendi belleğinde (DEVICE_LOCAL) açılır;
 //                CPU onu göremez. Programa CUDA'daki gibi yalnızca kimlik
 //                olan, okunmayan bir adres verilir. Kopyalamalar CPU'ya açık
 //                bir ara tampondan (staging) parça parça GPU komutuyla
-//                yapılır. CPU'nun kart belleğini PCIe üzerinden doğrudan
+//                yapılır; ara tampon önbellekli sistem belleğindedir. CPU'nun kart belleğini PCIe üzerinden doğrudan
 //                okuması çok yavaştır; çekirdekler de kendi belleklerinde
 //                en hızlıdır.
 //              MARLIN_VULKAN_STAGING=1 / 0 düzeni zorlar (testler ayrık kart
@@ -365,8 +366,30 @@ static int create_device_buffer(VkDeviceSize size, Buffer* out) {
     return 1;
 }
 
-// CPU'ya eşlenmiş bir depolama tamponu; açılamazsa 0.
-static int create_buffer(VkDeviceSize size, Buffer* out) {
+// CPU'ya açık bellek tipleri, tercih sırasıyla (bkz. create_buffer).
+//
+// CPU'nun önbelleği olmayan (HOST_CACHED değil) bellekten okuması her erişimde
+// belleğe gider: yazma hızlıdır (birleştirilir), okuma çok yavaştır. Kartın
+// PCIe üzerinden açılan belleği (ayrık kartta DEVICE_LOCAL | HOST_VISIBLE)
+// en kötüsüdür. RTX 4060'ta 16 MB okuma: o bellekten 761 ms, önbellekli
+// sistem belleğinden 7 ms; Intel UHD'de önbelleksizden 82 ms, önbellekliden
+// 6 ms. Bu yüzden CPU'nun okuyacağı tamponlar önbellekli bellekte açılır.
+#define HOST_MEMORY (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+#define CACHED_MEMORY (HOST_MEMORY | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
+#define LOCAL_MEMORY VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+// Ortak düzende programın tamponları: GPU da CPU da okur. Tümleşik GPU'da
+// kartın belleği sistem belleğidir; önbellekli tipi varsa o.
+static const VkMemoryPropertyFlags kSharedMemory[] = {CACHED_MEMORY | LOCAL_MEMORY, HOST_MEMORY | LOCAL_MEMORY,
+                                                      CACHED_MEMORY, HOST_MEMORY};
+// Ara tampon (ayrık kart): CPU yazar ve okur, GPU yalnızca kopyalar.
+static const VkMemoryPropertyFlags kStageMemory[] = {CACHED_MEMORY, HOST_MEMORY};
+// CPU'nun yalnızca yazdığı küçük tamponlar (yuvalar): GPU'ya en yakını.
+static const VkMemoryPropertyFlags kUploadMemory[] = {HOST_MEMORY | LOCAL_MEMORY, HOST_MEMORY};
+#define CHOICES(list) list, sizeof list / sizeof list[0]
+
+// CPU'ya eşlenmiş bir depolama tamponu, bellek tipi `choices` sırasıyla
+// denenerek; açılamazsa 0.
+static int create_buffer(VkDeviceSize size, Buffer* out, const VkMemoryPropertyFlags* choices, int choiceCount) {
     if (size < 16) size = 16;
     VkBufferCreateInfo info = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     info.size = size;
@@ -377,10 +400,8 @@ static int create_buffer(VkDeviceSize size, Buffer* out) {
 
     VkMemoryRequirements requirements;
     vk.GetBufferMemoryRequirements(g.device, buffer, &requirements);
-    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    const VkMemoryPropertyFlags choices[2] = {host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, host};
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    for (int c = 0; c < 2 && memory == VK_NULL_HANDLE; ++c) {
+    for (int c = 0; c < choiceCount && memory == VK_NULL_HANDLE; ++c) {
         uint32_t type;
         if (!find_memory_type(requirements.memoryTypeBits, choices[c], &type)) continue;
         VkMemoryAllocateInfo allocate = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -638,7 +659,9 @@ static int create_submission_state(void) {
     descriptors.pPoolSizes = &size;
     if (vk.CreateDescriptorPool(g.device, &descriptors, NULL, &g.descriptors) != VK_SUCCESS) return 0;
 
-    if (!create_buffer(ARENA_SIZE, &g.arena) || !create_buffer(16, &g.empty)) return 0;
+    if (!create_buffer(ARENA_SIZE, &g.arena, CHOICES(kUploadMemory)) ||
+        !create_buffer(16, &g.empty, CHOICES(kUploadMemory)))
+        return 0;
     g.arenaAlign = g.properties.limits.minStorageBufferOffsetAlignment;
     if (g.arenaAlign < 16) g.arenaAlign = 16;
 
@@ -744,7 +767,7 @@ void* vk_alloc(uint64_t size) {
     }
     Buffer buffer;
     mr_mutex_lock(&g.lock);
-    if (!(g.staging ? create_device_buffer(size, &buffer) : create_buffer(size, &buffer))) {
+    if (!(g.staging ? create_device_buffer(size, &buffer) : create_buffer(size, &buffer, CHOICES(kSharedMemory)))) {
         mr_mutex_unlock(&g.lock);
         marlin_rt_panic("Vulkan: GPU bellegi ayrilamadi");
     }
@@ -792,7 +815,7 @@ void vk_free(void* ptr) {
 
 static void ensure_stage(void) {
     if (g.stage.buffer != VK_NULL_HANDLE) return;
-    if (!create_buffer(STAGE_SIZE, &g.stage)) marlin_rt_panic("Vulkan: kopyalama tamponu ayrilamadi");
+    if (!create_buffer(STAGE_SIZE, &g.stage, CHOICES(kStageMemory))) marlin_rt_panic("Vulkan: kopyalama tamponu ayrilamadi");
 }
 
 // Tek bir tampon kopyası: kaydedilir, gönderilir, beklenir. Kilit altında.
