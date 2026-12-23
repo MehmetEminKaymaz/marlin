@@ -6,6 +6,7 @@
 #include "NestedParallel.h"
 #include "ParallelMatmul.h"
 #include "ListRealloc.h"
+#include "ParallelAccumulate.h"
 #include "ParallelElementwise.h"
 #include "ReproducibleSum.h"
 #include "RuntimeInline.h"
@@ -351,6 +352,10 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     pm.addPass(createParallelElementwisePass());
     pm.addPass(createReproducibleSumPass());
     pm.addPass(mlir::createConvertLinalgToLoopsPass());
+    //    Paralel döngülerdeki birikimler (x = x + e ...) parçalara özel
+    //    kopyalara çevrilir; kopyalar döngüden sonra sabit sırayla birleşir
+    //    (bkz. ParallelAccumulate.h). @GPU fonksiyonlarda atomik kalırlar.
+    pm.addPass(createParallelAccumulatePass());
 
     // G2
     if (usesGpu) {

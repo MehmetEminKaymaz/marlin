@@ -122,8 +122,75 @@ void MLIRGenerator::declareDefault(const std::string& name, const SemType& type,
     scopeManager.declareVariable(name, storage);
 }
 
+// Paralel döngüde birikim (kurallar: AST/SemaParallel.cpp, "Birikim").
+//
+//   x = x + e        memref.atomic_rmw addf/addi %e, %x_yuvasi[]
+//   a[j] = a[j] - e  memref.atomic_rmw addf/addi (-%e), %a[%j]
+//   x = min(x, e)    memref.atomic_rmw minimumf / mins / minu
+//
+// Atomik işlem her yerde doğru sonucu verir. CPU'da paralel döngünün
+// birikimleri sonradan parçalara özel kopyalara çevrilir (bkz.
+// LLVMBackend/ParallelAccumulate.h); GPU'da atomik kalır.
+void MLIRGenerator::emitAccumulation(AssignmentStmt* node) {
+    using Kind = AssignmentStmt::Accumulate;
+    using mlir::arith::AtomicRMWKind;
+    auto loc = locOf(node);
+    mlir::OpBuilder& b = ctx.builder;
+    const SemType& type = node->target->type;
+    const bool isFloat = type.isFloat();
+
+    mlir::Value value = emitExpr(node->accumulateValue);
+    AtomicRMWKind kind = isFloat ? AtomicRMWKind::addf : AtomicRMWKind::addi;
+    switch (node->accumulate) {
+    case Kind::Sub:
+        value = isFloat ? b.create<mlir::arith::NegFOp>(loc, value).getResult()
+                        : b.create<mlir::arith::SubIOp>(
+                              loc, arithManager.buildIntConstant(0, value.getType(), loc), value)
+                              .getResult();
+        break;
+    case Kind::Min:
+        kind = isFloat ? AtomicRMWKind::minimumf : type.isSigned ? AtomicRMWKind::mins : AtomicRMWKind::minu;
+        break;
+    case Kind::Max:
+        kind = isFloat ? AtomicRMWKind::maximumf : type.isSigned ? AtomicRMWKind::maxs : AtomicRMWKind::maxu;
+        break;
+    default:
+        break;
+    }
+
+    if (auto* ident = dynamic_cast<Identifier*>(node->target.get())) {
+        mlir::Value slot = scopeManager.lookupVariable(ident->name);
+        b.create<mlir::memref::AtomicRMWOp>(loc, kind, value, slot, mlir::ValueRange());
+        flushTemporaries(loc);
+        return;
+    }
+
+    auto* access = static_cast<ArrayAccessExpr*>(node->target.get());
+    const SemType& containerType = access->target->type;
+    if (containerType.isMatrix()) {
+        mlir::Value buffer = emitMatrixBuffer(access->target.get());
+        llvm::SmallVector<mlir::Value, 4> indices;
+        for (auto& index : access->indices)
+            indices.push_back(toIndex(emitExpr(index.get()), index->type, loc));
+        matrixManager.accumulateElement(buffer, indices, value, kind, node->line, loc);
+    } else {
+        mlir::Value container = emitExpr(access->target.get());
+        mlir::Value index = toIndex(emitExpr(access->indices[0].get()), access->indices[0]->type, loc);
+        if (containerType.isList())
+            listManager.accumulateElement(container, index, value, kind, node->line, loc);
+        else
+            b.create<mlir::memref::AtomicRMWOp>(loc, kind, value, container, mlir::ValueRange(index));
+    }
+    flushTemporaries(loc);
+}
+
 void MLIRGenerator::visit(AssignmentStmt* node) {
     auto loc = locOf(node);
+
+    if (node->accumulate != AssignmentStmt::Accumulate::None) {
+        emitAccumulation(node);
+        return;
+    }
 
     if (auto* ident = dynamic_cast<Identifier*>(node->target.get()); ident && ident->type.isComposite()) {
         assignStruct(node, ident);

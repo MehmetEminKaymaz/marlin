@@ -121,6 +121,11 @@ public:
                             mlir::Location loc);
     void storeElement(mlir::Value buffer, llvm::ArrayRef<mlir::Value> indices, mlir::Value value,
                       int line, mlir::Location loc);
+    /// buffer[indices] ⊕= value, atomik (paralel döngüde birikim; bkz.
+    /// AST/SemaParallel.cpp).
+    void accumulateElement(mlir::Value buffer, llvm::ArrayRef<mlir::Value> indices,
+                           mlir::Value value, mlir::arith::AtomicRMWKind kind, int line,
+                           mlir::Location loc);
 
 private:
     Result allocate(llvm::ArrayRef<mlir::Value> sizes, mlir::Type elementType,

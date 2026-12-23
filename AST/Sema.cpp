@@ -1612,6 +1612,9 @@ void Sema::visit(VariableDecl* node) {
 }
 
 void Sema::visit(AssignmentStmt* node) {
+    // Paralel döngüde birikim: x = x + e ... (bkz. SemaParallel.cpp)
+    if (checkAccumulation(node)) return;
+
     // Hedef okunmuyor, yazılıyor: paralel döngü denetimi için işaretle.
     auto* targetAccess = dynamic_cast<ArrayAccessExpr*>(node->target.get());
     auto* targetMember = dynamic_cast<MemberExpr*>(node->target.get());

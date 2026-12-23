@@ -311,6 +311,8 @@ private:
     mlir::Value appendString(mlir::Value owned, mlir::Value tail, mlir::Location loc);
     /// s = s + a (+ b ...) — AssignmentStmt::appendInPlace.
     void emitAppendInPlace(AssignmentStmt* node, mlir::Value storage);
+    /// Paralel döngüde birikim (x = x + e ...): memref.atomic_rmw.
+    void emitAccumulation(AssignmentStmt* node);
     /// Diziyi kopyalar. String dizisinde her elemanın sayacı artar;
     /// `releaseOld`: hedefin eski elemanları bırakılır (hedef başlatılmışsa).
     void copyArray(mlir::Value source, mlir::Value target, const SemType& type, bool releaseOld,

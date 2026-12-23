@@ -175,6 +175,8 @@ set(PROJECT_SOURCES
         LLVMBackend/ParallelElementwise.h
         LLVMBackend/ListRealloc.cpp
         LLVMBackend/ListRealloc.h
+        LLVMBackend/ParallelAccumulate.cpp
+        LLVMBackend/ParallelAccumulate.h
         LLVMBackend/VectorToLLVM.cpp
         LLVMBackend/VectorToLLVM.h
         LLVMBackend/CpuDispatch.cpp
@@ -243,7 +245,7 @@ set(MARLIN_NO_RTTI "$<IF:$<CXX_COMPILER_ID:MSVC>,/GR-,-fno-rtti>")
 set_source_files_properties(LLVMBackend/GpuOffload.cpp LLVMBackend/ParallelMatmul.cpp
         LLVMBackend/ParallelElementwise.cpp LLVMBackend/ReproducibleSum.cpp
         LLVMBackend/ListRealloc.cpp LLVMBackend/VectorToLLVM.cpp LLVMBackend/CpuDispatch.cpp
-        LLVMBackend/NestedParallel.cpp LLVMBackend/GpuSpirv.cpp
+        LLVMBackend/NestedParallel.cpp LLVMBackend/GpuSpirv.cpp LLVMBackend/ParallelAccumulate.cpp
         LLVMBackend/NativeCodegen.cpp PROPERTIES COMPILE_OPTIONS "${MARLIN_NO_RTTI}")
 # Dil sunucusu da MLIR'in LSP kütüphanesinin sınıflarını (llvm::ErrorInfo ...)
 # kullanır; aynı sebeple RTTI'siz derlenir. AST'ye dokunan kısmı ayrı bir

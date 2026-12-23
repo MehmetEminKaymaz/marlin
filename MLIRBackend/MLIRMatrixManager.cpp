@@ -499,3 +499,9 @@ void MLIRMatrixManager::storeElement(Value buffer, llvm::ArrayRef<Value> indices
     checkIndex(buffer, indices, line, loc);
     ctx.builder.create<memref::StoreOp>(loc, value, buffer, ValueRange(indices));
 }
+
+void MLIRMatrixManager::accumulateElement(Value buffer, llvm::ArrayRef<Value> indices, Value value,
+                                          arith::AtomicRMWKind kind, int line, Location loc) {
+    checkIndex(buffer, indices, line, loc);
+    ctx.builder.create<memref::AtomicRMWOp>(loc, kind, value, buffer, ValueRange(indices));
+}

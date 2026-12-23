@@ -277,6 +277,14 @@ public:
     // geri kalanında geçmiyor: eklemeler s'nin kendi belleğinde yapılabilir
     // (marlin_str_append; bkz. SemaRefcount.cpp).
     bool appendInPlace = false;
+    // Sema: paralel döngüde birikim (bkz. SemaParallel.cpp, "Birikim"):
+    //   x = x + e,  x = x - e,  x = min(x, e),  x = max(x, e)
+    // x döngünün dışındaki bir sayı değişkeni ya da dizi/liste/matris elemanı
+    // (a[j] = a[j] + e). Yinelemelerin katkıları birleştirilir; `accumulateValue`
+    // e'dir (hedefin tipine getirilmiş; `value`nun içindedir).
+    enum class Accumulate { None, Add, Sub, Min, Max };
+    Accumulate accumulate = Accumulate::None;
+    Expression* accumulateValue = nullptr;
 
     AssignmentStmt(std::unique_ptr<Expression> t, std::unique_ptr<Expression> v)
         : target(std::move(t)), value(std::move(v)) {}

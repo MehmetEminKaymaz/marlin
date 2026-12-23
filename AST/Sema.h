@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "ASTNode.h"
 
@@ -287,6 +288,12 @@ private:
     //   5. Çağrılan fonksiyonlar paylaşılan veriyi değiştirmemelidir (globale,
     //      başvuruyla aldığı dizi/listeye yazmamalı). Bu, fonksiyonların
     //      etkileri toplanarak program sonunda denetlenir.
+    //   6. Birikim (kural 1 ve 2'nin istisnası): x = x + e, x = x - e,
+    //      x = min(x, e), x = max(x, e) — x döngü dışındaki yerel bir sayı
+    //      değişkeni ya da dizi/liste/matris elemanı (a[j] = a[j] + e, j
+    //      herhangi bir indeks). Yinelemelerin katkıları birleştirilir. Hedef
+    //      döngüde başka biçimde okunamaz ve yazılamaz; aynı hedefe hep aynı
+    //      işlemle (+/- ya da min ya da max) biriktirilir (bkz. SemaParallel.cpp).
     //
     // Kurallar bazı güvenli programları da reddeder; kabul edilen her program
     // ise yarışsızdır.
@@ -296,10 +303,16 @@ private:
         const ASTNode* at;
         unsigned iteratorMask; // döngü değişkeninin indeks olarak durduğu konumlar (bit i = i. indeks)
     };
+    struct Accumulation {
+        std::string name;                 // hedef değişken
+        const ASTNode* at;
+        AssignmentStmt::Accumulate kind;
+    };
     struct ParallelLoop {
         std::string iterator;
         int bodyDepth; // döngü değişkeninin kapsam sırası; daha küçük derinlik = döngü dışı
         std::vector<ParallelAccess> writes, reads;
+        std::vector<Accumulation> accumulations;
     };
     // Bir fonksiyonun (ya da lambdanın) etkileri: paralel döngüden ve
     // görevden çağrılmaya uygun olup olmadığı. "...Reason" alanları boşsa o
@@ -347,6 +360,12 @@ private:
     void noteNestedWrite(Expression* target);
     void noteMutatingBuiltin(const ASTNode* at, const std::string& name);
     void noteMapWrite(const ASTNode* at);
+    // Birikim (kural 6): `node` paralel döngüde bir birikimse denetler ve
+    // true döner (deyimin olağan denetimi yapılmaz).
+    bool checkAccumulation(AssignmentStmt* node);
+    // Birikim denetlenirken hedefin kendisi (deyimde iki kez geçen x / a[j])
+    // olağan okuma-yazma kaydına girmez.
+    std::unordered_set<const ASTNode*> accumulationNodes;
     // to_json / from_json (SemaStruct.cpp)
     void checkJson(FunctionCallExpr* node, const SemType& expected);
     void noteCall(FunctionCallExpr* call);

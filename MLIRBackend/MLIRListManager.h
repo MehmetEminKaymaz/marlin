@@ -66,6 +66,10 @@ public:
                             bool checked = true);
     void storeElement(mlir::Value list, mlir::Value index, mlir::Value value, int line,
                       mlir::Location loc, bool checked = true);
+    /// liste[index] ⊕= value, atomik (paralel döngüde birikim; bkz.
+    /// AST/SemaParallel.cpp). İndeks denetlenir.
+    void accumulateElement(mlir::Value list, mlir::Value index, mlir::Value value,
+                           mlir::arith::AtomicRMWKind kind, int line, mlir::Location loc);
 
     void push(mlir::Value list, mlir::Value value, mlir::Location loc);
     /// Son elemanı çıkarıp döndürür; liste boşsa program hata mesajıyla durur.

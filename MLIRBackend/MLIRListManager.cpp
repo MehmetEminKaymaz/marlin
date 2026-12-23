@@ -114,6 +114,14 @@ void MLIRListManager::storeElement(Value list, Value index, Value value, int lin
     b.create<memref::StoreOp>(loc, value, data, ValueRange(index));
 }
 
+void MLIRListManager::accumulateElement(Value list, Value index, Value value,
+                                        arith::AtomicRMWKind kind, int line, Location loc) {
+    OpBuilder& b = ctx.builder;
+    Value data = loadData(list, loc);
+    checkIndex(index, b.create<memref::DimOp>(loc, data, 0), line, loc);
+    b.create<memref::AtomicRMWOp>(loc, kind, value, data, ValueRange(index));
+}
+
 // ===========================================================================
 // push / pop / free
 // ===========================================================================
