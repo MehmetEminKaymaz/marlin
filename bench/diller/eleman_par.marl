@@ -1,0 +1,17 @@
+// Eleman eleman vektör ifadesi (bellek bant genişliği): 16M float64, 20 tur.
+// Marlin ifadeyi tek döngüde hesaplar, y'nin kendi belleğine yazar ve çekirdeklere dağıtır.
+func main() -> void {
+    int n = 16000000;
+    matrix<float64, 1> x = zeros(n);
+    matrix<float64, 1> y = zeros(n);
+    parallel for i in 0 .. n {
+        x[i] = (i % 1000) * 0.001;
+        y[i] = (i % 7) * 0.5;
+    }
+    float64 once = time();
+    for tur in 0 .. 20 {
+        y = x * 1.5 + y * 0.5 + 0.25;
+    }
+    print("ms", (time() - once) * 1000.0);
+    print("sagla", sum(y), y[0], y[n - 1]);
+}

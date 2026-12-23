@@ -1,0 +1,26 @@
+// Elle yazılmış matris çarpımı (i-k-j sırası), tek çekirdek. 1024x1024 float64.
+func main() -> void {
+    int n = 1024;
+    matrix<float64> a = zeros(n, n);
+    matrix<float64> b = zeros(n, n);
+    matrix<float64> c = zeros(n, n);
+    for i in 0 .. n {
+        for j in 0 .. n {
+            a[i, j] = ((i * 7 + j * 3) % 11) * 0.5 - 2.0;
+            b[i, j] = ((i * 5 + j * 2) % 13) * 0.25 - 1.0;
+        }
+    }
+    float64 once = time();
+    for i in 0 .. n {
+        for k in 0 .. n {
+            float64 aik = a[i, k];
+            for j in 0 .. n {
+                c[i, j] = c[i, j] + aik * b[k, j];
+            }
+        }
+    }
+    print("ms", (time() - once) * 1000.0);
+    float64 t = 0.0;
+    for i in 0 .. n { for j in 0 .. n { t = t + c[i, j] * ((i + j) % 3); } }
+    print("sagla", t, c[0, 0], c[n - 1, n - 1]);
+}

@@ -1,0 +1,69 @@
+// N cisim: her çift arasında çekim (sqrt, bölme), struct listesi. 3000 cisim x 10 adım.
+struct Govde {
+    float64 x;
+    float64 y;
+    float64 z;
+    float64 vx;
+    float64 vy;
+    float64 vz;
+    float64 m;
+}
+
+func lcg(int64 s) -> int64 { return (s * 1103515245 + 12345) % 2147483648; }
+
+func main() -> void {
+    int64 n = 3000;
+    list<Govde> g = [];
+    int64 s = 42;
+    for i in 0 .. n {
+        s = lcg(s); float64 v0 = s / 2147483648.0;
+        s = lcg(s); float64 v1 = s / 2147483648.0;
+        s = lcg(s); float64 v2 = s / 2147483648.0;
+        s = lcg(s); float64 v3 = s / 2147483648.0;
+        s = lcg(s); float64 v4 = s / 2147483648.0;
+        s = lcg(s); float64 v5 = s / 2147483648.0;
+        s = lcg(s); float64 v6 = s / 2147483648.0;
+        push(g, Govde(v0, v1, v2, v3 * 0.01, v4 * 0.01, v5 * 0.01, v6 + 0.5));
+    }
+    list<float64> ax = [];
+    list<float64> ay = [];
+    list<float64> az = [];
+    for i in 0 .. n { push(ax, 0.0); push(ay, 0.0); push(az, 0.0); }
+    float64 dt = 0.001;
+    float64 once = time();
+    for adim in 0 .. 10 {
+        for i in 0 .. n {
+            float64 fx = 0.0;
+            float64 fy = 0.0;
+            float64 fz = 0.0;
+            for j in 0 .. n {
+                if j != i {
+                    float64 dx = g[j].x - g[i].x;
+                    float64 dy = g[j].y - g[i].y;
+                    float64 dz = g[j].z - g[i].z;
+                    float64 d2 = dx * dx + dy * dy + dz * dz + 0.01;
+                    float64 k = g[j].m / (d2 * sqrt(d2));
+                    fx = fx + dx * k;
+                    fy = fy + dy * k;
+                    fz = fz + dz * k;
+                }
+            }
+            ax[i] = fx;
+            ay[i] = fy;
+            az[i] = fz;
+        }
+        for i in 0 .. n {
+            g[i].vx = g[i].vx + ax[i] * dt;
+            g[i].vy = g[i].vy + ay[i] * dt;
+            g[i].vz = g[i].vz + az[i] * dt;
+            g[i].x = g[i].x + g[i].vx * dt;
+            g[i].y = g[i].y + g[i].vy * dt;
+            g[i].z = g[i].z + g[i].vz * dt;
+        }
+    }
+    print("ms", (time() - once) * 1000.0);
+    float64 t = 0.0;
+    for i in 0 .. n { t = t + g[i].x + g[i].vy; }
+    print("sagla", t, g[0].x, g[n - 1].vz);
+    free(g); free(ax); free(ay); free(az);
+}

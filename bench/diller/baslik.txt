@@ -1,0 +1,1 @@
+Marlin tek çekirdekte C ile başa baş, GPU'da elle yazılmış CUDA'yı yakalıyor; paralel k-means'te 1,9× geride

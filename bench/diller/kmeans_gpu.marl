@@ -1,0 +1,75 @@
+// GPU'da k-means: aynı Marlin kodu (@GPU). Atama ve merkez toplamları GPU'da;
+// noktalar bir kez GPU'ya kopyalanır. 2M nokta, 4 boyut, 8 küme, 20 tur.
+// Süre: kopyalama dahil bütün kmeans çağrısı (ilk ısınma çağrısından sonra).
+@GPU
+func ata(matrix<float64> x, matrix<float64> c) -> matrix<int, 1> {
+    int n = rows(x);
+    int d = cols(x);
+    int k = rows(c);
+    matrix<int, 1> a = zeros(n);
+    parallel for i in 0 .. n {
+        float64 enIyi = 1000000000000.0;
+        int secilen = 0;
+        for j in 0 .. k {
+            float64 u = 0.0;
+            for t in 0 .. d {
+                float64 f = x[i, t] - c[j, t];
+                u = u + f * f;
+            }
+            if u < enIyi { enIyi = u; secilen = j; }
+        }
+        a[i] = secilen;
+    }
+    return a;
+}
+
+@GPU
+func guncelle(matrix<float64> x, matrix<int, 1> a, matrix<float64> eski) -> matrix<float64> {
+    int n = rows(x);
+    int d = cols(x);
+    int k = rows(eski);
+    matrix<float64> toplam = zeros(k, d);
+    matrix<float64, 1> say = zeros(k);
+    parallel for i in 0 .. n {
+        int j = a[i];
+        say[j] = say[j] + 1.0;
+        for t in 0 .. d { toplam[j, t] = toplam[j, t] + x[i, t]; }
+    }
+    matrix<float64> c = zeros(k, d);
+    parallel for j in 0 .. k {
+        for t in 0 .. d {
+            if say[j] > 0.0 { c[j, t] = toplam[j, t] / say[j]; } else { c[j, t] = eski[j, t]; }
+        }
+    }
+    return c;
+}
+
+@GPU
+func kmeans(matrix<float64> x, matrix<float64> c0, int turlar) -> matrix<float64> {
+    matrix<float64> c = c0;
+    for tur in 0 .. turlar { c = guncelle(x, ata(x, c), c); }
+    return c;
+}
+
+func main() -> void {
+    int n = 2000000;
+    int d = 4;
+    int k = 8;
+    matrix<float64> x = zeros(n, d);
+    int64 s = 7;
+    for i in 0 .. n {
+        for t in 0 .. d {
+            s = (s * 1103515245 + 12345) % 2147483648;
+            x[i, t] = s / 2147483648.0;
+        }
+    }
+    matrix<float64> c0 = zeros(k, d);
+    for j in 0 .. k { for t in 0 .. d { c0[j, t] = x[j * 1000, t]; } }
+    matrix<float64> c = kmeans(x, c0, 1);     // ısınma: GPU başlatma ve çekirdek yükleme
+    float64 once = time();
+    c = kmeans(x, c0, 20);
+    print("ms", (time() - once) * 1000.0);
+    float64 h = 0.0;
+    for j in 0 .. k { for t in 0 .. d { h = h + c[j, t] * (j + 1); } }
+    print("sagla", h, c[0, 0], c[k - 1, d - 1]);
+}

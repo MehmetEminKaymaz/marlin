@@ -1,0 +1,12 @@
+// Stringler: sayıdan metne çevirme, birleştirme, karşılaştırma. 3M tur.
+func main() -> void {
+    float64 once = time();
+    int64 toplam = 0;
+    for i in 0 .. 3000000 {
+        string s = "k" + str(i) + "-" + str(i % 97);
+        toplam = toplam + len(s);
+        if s == "k500000-62" { toplam = toplam + 1000000; }
+    }
+    print("ms", (time() - once) * 1000.0);
+    print("sagla", toplam);
+}
