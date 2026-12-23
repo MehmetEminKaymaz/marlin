@@ -17,7 +17,10 @@
 #   MARLIN         derleyici (varsayılan: ../../cmake-build-debug/marlin)
 #   MARLIN_FLAGS   (varsayılan: -O2 --cpu=native)
 #   CC, CXX        (varsayılan: clang, clang++); CFLAGS (varsayılan: -O3 -march=native)
-#   MOJO           mojo komutu (varsayılan: PATH'te ya da ~/.local/mojo-pkgs/bin/mojo)
+#   MOJO           mojo komutu (varsayılan: PATH'te ya da ~/.local/modular-pkgs/bin/mojo).
+#                  Paralel ve GPU programları max.algorithm / max.gpu paketlerini
+#                  kullanır; bunlar yalnızca "mojo" pip paketinde yoktur, tam kurulum
+#                  gerekir: pip3 install --target ~/.local/modular-pkgs mojo max-core
 #   NVCC           (varsayılan: nvcc ya da /usr/local/cuda/bin/nvcc)
 #   TEKRAR         her programın kaç kez çalıştırılacağı (varsayılan: 5)
 #   SONUC          sonuç dosyası (varsayılan: bench/diller/sonuclar.tsv)
@@ -33,11 +36,14 @@ TEKRAR=${TEKRAR:-5}
 SONUC=${SONUC:-$DIR/sonuclar.tsv}
 
 if [ -z "${MOJO:-}" ]; then
-    if command -v mojo > /dev/null 2>&1; then MOJO=mojo
-    elif [ -x "$HOME/.local/mojo-pkgs/bin/mojo" ]; then
-        MOJO="$HOME/.local/mojo-pkgs/bin/mojo"
-        export PYTHONPATH="$HOME/.local/mojo-pkgs${PYTHONPATH:+:$PYTHONPATH}"
-    else MOJO=""; fi
+    MOJO=""
+    if command -v mojo > /dev/null 2>&1; then MOJO=mojo; fi
+    for d in "$HOME/.local/modular-pkgs" "$HOME/.local/mojo-pkgs"; do
+        if [ -z "$MOJO" ] && [ -x "$d/bin/mojo" ]; then
+            MOJO="$d/bin/mojo"
+            export PYTHONPATH="$d${PYTHONPATH:+:$PYTHONPATH}"
+        fi
+    done
 fi
 if [ -z "${NVCC:-}" ]; then
     if command -v nvcc > /dev/null 2>&1; then NVCC=nvcc

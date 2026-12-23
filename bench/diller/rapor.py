@@ -29,10 +29,11 @@ GRUPLAR = [
      ["fib", "mandel", "nbody", "parcacik", "matmul_dongu", "kmeans", "elek", "sirala", "map", "string"]),
     ("paralel", "Çok çekirdek", "c",
      "Marlin: parallel for ve matris işlemleri. C: OpenMP. C++: standart kütüphane (std::thread). "
-     "Mojo 1.3'ün standart kütüphanesinde paralel döngü olmadığı için bu grupta yok.",
+     "Mojo: max.algorithm.parallelize (Mojo 1.0'da std'den max paketine taşındı).",
      ["mandel_par", "kmeans_par", "matmul", "eleman_par"]),
     ("gpu", "GPU", "cuda",
      "Marlin: @GPU fonksiyonlar (aynı dil, CUDA arka ucu). CUDA C: elle yazılmış çekirdekler. "
+     "Mojo: max.gpu ile CUDA C'dekiyle aynı çekirdekler, elle yazılmış. "
      "cuBLAS: NVIDIA'nın ayarlanmış kütüphanesi (yalnızca matris çarpımı, referans). Kopyalama süreleri dahil.",
      ["kmeans_gpu", "matmul_gpu"]),
 ]
@@ -178,7 +179,7 @@ def grafik(grup_id, adlar, taban):
             yy = y + i * (cubuk + aralik)
             m = sayi(v.get(d, {}).get("en_iyi_ms"))
             if not (t and m):
-                if d in v or d == "mojo" and grup_id == "tek":
+                if d in v or d == "mojo":
                     p.append(f'<text class="yok" x="{x(1.0) + 4:.1f}" y="{yy + cubuk - 1}">{e(DILLER[d][0])}: {e(v.get(d, {}).get("durum", "yok"))}</text>')
                 continue
             r = m / t
@@ -249,19 +250,20 @@ def ozet():
         if g is None:
             continue
         yorum = ("Marlin daha hızlı" if g < 0.97 else "Marlin daha yavaş" if g > 1.03 else "başa baş")
-        kutular.append(f'<div class="kutu"><div class="kbas">{e(baslik)}</div><div class="kdeger">{oran_yaz(g)}</div>'
+        kutular.append(f'<div class="kutu"><div class="kbas">{e(baslik)}, {e(DILLER[taban][0])}\'ye göre</div><div class="kdeger">{oran_yaz(g)}</div>'
                        f'<div class="kalt">Marlin / {e(DILLER[taban][0])}, {len(rs)} iş yükünün geometrik ortalaması · {yorum}</div></div>')
-    # Mojo ile tek çekirdek
-    rs = []
-    for ad in GRUPLAR[0][4]:
-        v = veri.get(ad, {})
-        t, m = sayi(v.get("mojo", {}).get("en_iyi_ms")), sayi(v.get("marlin", {}).get("en_iyi_ms"))
-        if t and m:
-            rs.append(m / t)
-    g = geo(rs)
-    if g:
-        kutular.insert(1, f'<div class="kutu"><div class="kbas">Tek çekirdek, Mojo\'ya göre</div><div class="kdeger">{oran_yaz(g)}</div>'
-                          f'<div class="kalt">Marlin / Mojo, {len(rs)} iş yükünün geometrik ortalaması</div></div>')
+        # Aynı grupta Mojo ile
+        rs = []
+        for ad in adlar:
+            v = veri.get(ad, {})
+            t, m = sayi(v.get("mojo", {}).get("en_iyi_ms")), sayi(v.get("marlin", {}).get("en_iyi_ms"))
+            if t and m:
+                rs.append(m / t)
+        g = geo(rs)
+        if g:
+            yorum = ("Marlin daha hızlı" if g < 0.97 else "Marlin daha yavaş" if g > 1.03 else "başa baş")
+            kutular.append(f'<div class="kutu"><div class="kbas">{e(baslik)}, Mojo\'ya göre</div><div class="kdeger">{oran_yaz(g)}</div>'
+                           f'<div class="kalt">Marlin / Mojo, {len(rs)} iş yükünün geometrik ortalaması · {yorum}</div></div>')
     return '<div class="kutular">' + "".join(kutular) + "</div>"
 
 
@@ -301,10 +303,10 @@ CSS = """
 @media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])) .viz-root{color-scheme:dark;--surface-1:#191919;
 --page:#0f0e0d;--accent:#e8664d;--text-primary:#efefef;--text-secondary:#9c9c9c;--grid:#303030;--axis:#474747;--border:rgba(255,255,255,.10);
 --good:#53c556;--bad:#eb6263;--wash:rgba(51,140,237,.12);
---series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#0aac23}}
+--series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#2e8b57}}
 :root[data-theme="dark"] .viz-root{color-scheme:dark;--surface-1:#191919;--page:#0f0e0d;--accent:#e8664d;--text-primary:#efefef;
 --text-secondary:#9c9c9c;--grid:#303030;--axis:#474747;--border:rgba(255,255,255,.10);--good:#53c556;--bad:#eb6263;
---wash:rgba(51,140,237,.12);--series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#0aac23}
+--wash:rgba(51,140,237,.12);--series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#2e8b57}
 *{box-sizing:border-box}
 *{min-width:0}
 body{margin:0;background:var(--page);color:var(--text-primary);font:16px/1.55 "Schibsted Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
@@ -315,7 +317,7 @@ h1{font-size:clamp(28px,4.4vw,44px);line-height:1.08;margin:0 0 10px;font-weight
 .alt{color:var(--text-secondary);margin:0 0 20px}
 section,.kart{background:var(--surface-1);border:1px solid var(--border);border-radius:10px;padding:20px 22px;margin:18px 0}
 .not{color:var(--text-secondary);margin:0 0 12px;font-size:14px}
-.kutular{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:18px 0}
+.kutular{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:18px 0}
 .kutu{background:var(--surface-1);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
 .kbas{color:var(--text-secondary);font-size:13px}.kdeger{font-size:34px;font-weight:700;margin:2px 0;color:var(--accent)}
 .kalt{color:var(--text-secondary);font-size:12.5px}

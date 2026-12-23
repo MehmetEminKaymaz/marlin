@@ -1,27 +1,28 @@
-<p><b>Kısaca:</b> Aynı LLVM arka ucunu kullandığı için Marlin skaler hesapta C, C++ ve Mojo ile aynı sınıfta. Tek çekirdekte geometrik ortalama C'ye göre <b>0,94×</b>, C++'a göre <b>1,15×</b>, Mojo'ya göre <b>0,81×</b>. GPU'da aynı Marlin kodu elle yazılmış CUDA C ile başa baş, matris çarpımında ise iki kat hızlı. Asıl açık, paralel döngülerin içindeki matris erişimleri: k-means'in atama döngüsü C'nin yaklaşık iki katı sürüyor. Nedeni aşağıda ölçüldü.</p>
+<p><b>Kısaca:</b> Aynı LLVM arka ucunu kullandığı için Marlin skaler hesapta C, C++ ve Mojo ile aynı sınıfta. Tek çekirdekte geometrik ortalama C'ye göre <b>0,94×</b>, C++'a göre <b>1,12×</b>, Mojo'ya göre <b>0,78×</b>. Çok çekirdekte C'ye göre <b>1,14×</b>, Mojo'ya göre <b>0,83×</b>. GPU'da aynı Marlin kodu elle yazılmış CUDA C ve Mojo çekirdekleriyle başa baş, matris çarpımında ise ikisinden de iki kat hızlı. Asıl açık, paralel döngülerin içindeki matris erişimleri: k-means'in atama döngüsü C'nin yaklaşık iki katı sürüyor. Nedeni aşağıda ölçüldü.</p>
 
 <h3>Tek çekirdek</h3>
 <ul>
-<li><b>Skaler hesap</b> (fib, mandel, nbody, sirala, elek): Marlin C / C++'ın ±%8'i içinde. Bu makinede %5'in altındaki farklar ölçüm gürültüsüdür.</li>
-<li><b>parcacik</b> (struct listesinde alan güncelleme): Marlin 122 ms, C 167 ms, C++ 190 ms, Mojo 153 ms. Bu programda Marlin önde; nedenini ayrıca incelemek gerekir.</li>
-<li><b>string</b>: Marlin 152 ms, aynı işi (her birleştirmede yeni yer ayırarak) yapan C 274 ms. C++ ise 96 ms ile önde: <code>std::string</code> kısa metinleri hiç yer ayırmadan nesnenin içinde tutar. Marlin'e kısa string iyileştirmesi aynı kazancı getirebilir.</li>
-<li><b>map</b>: Marlin (71 ms) basit açık adresli C tablosuyla (69 ms) aynı, Mojo'nun <code>Dict</code>'inden (125 ms) hızlı, <code>std::unordered_map</code>'ten (28 ms) 2,5 kat yavaş.</li>
-<li><b>kmeans (düz döngüler)</b>: Marlin 143 ms, C 96 ms. Fark, iç döngüdeki her <code>x[i, t]</code> / <code>c[j, t]</code> erişiminin sınır denetiminden geliyor; C'de denetim yok.</li>
-<li><b>Mojo</b> skaler kodda C ile aynı, ama <code>List</code> üzerinden indekslenen döngülerde (kmeans 305 ms, matmul_dongu 295 ms) belirgin biçimde yavaş.</li>
+<li><b>Skaler hesap</b> (fib, mandel, nbody, sirala, elek): Marlin C / C++'ın ±%10'u içinde. Bu makinede %5'in altındaki farklar ölçüm gürültüsüdür.</li>
+<li><b>parcacik</b> (struct listesinde alan güncelleme): Marlin 133 ms, C 201 ms, C++ 210 ms, Mojo 175 ms. Bu programda Marlin önde; nedenini ayrıca incelemek gerekir.</li>
+<li><b>string</b>: Marlin 157 ms, aynı işi (her birleştirmede yeni yer ayırarak) yapan C 275 ms. C++ ise 96 ms ile önde: <code>std::string</code> kısa metinleri hiç yer ayırmadan nesnenin içinde tutar. Marlin'e kısa string iyileştirmesi aynı kazancı getirebilir.</li>
+<li><b>map</b>: Marlin (71 ms) basit açık adresli C tablosuyla (69 ms) aynı, Mojo'nun <code>Dict</code>'inden (127 ms) hızlı, <code>std::unordered_map</code>'ten (27 ms) 2,6 kat yavaş.</li>
+<li><b>kmeans (düz döngüler)</b>: Marlin 127 ms, C 94 ms. Fark, iç döngüdeki her <code>x[i, t]</code> / <code>c[j, t]</code> erişiminin sınır denetiminden geliyor; C'de denetim yok.</li>
+<li><b>Mojo</b> skaler kodda C ile aynı. Dizi üzerinden giden döngülerde (kmeans 314 ms, matmul_dongu 321 ms) belirgin biçimde yavaş: Mojo'nun derleyicisi bu döngüleri kendiliğinden vektörleştirmiyor (matmul'un derlenmiş kodunda vektör komutu yok). Mojo'da vektörleştirme <code>vectorize</code> ile açıkça yazılır; programlar diğer dillerle aynı düz döngü biçiminde bırakıldı.</li>
 </ul>
 
 <h3>Çok çekirdek</h3>
 <ul>
-<li><b>matmul</b> (1024³): yerleşik <code>matmul</code> 19,5 ms. OpenMP'li düz C döngüsü 28,5 ms, std::thread'li C++ 18,0 ms.</li>
-<li><b>eleman_par</b>: üç dil de 270–285 ms. İş bellek bant genişliğiyle sınırlı; Marlin'in tek döngüde birleştirip yerinde yazması C'nin elle yazılmış döngüsüyle aynı.</li>
-<li><b>mandel_par</b>: Marlin 60 ms, C 43 ms, C++ 32 ms. Satırların maliyeti çok farklı (kümenin ortası pahalı). C ve C++ satırları dinamik dağıtıyor; OpenMP'de statik dağıtım (<code>schedule(static)</code>) aynı programı 75–120 ms'ye çıkarıyor. Marlin'in dağıtımı (async-parallel-for'un çok parçaya bölmesi) ikisinin arasında. İş çalma ya da daha ince parçalar bu farkı kapatır.</li>
-<li><b>kmeans_par</b>: Marlin 192 ms, C 100 ms. Ölçülen ayrım: 20 turda atama 160 ms, güncelleme (birikim) 52 ms. Atama döngüsünde <code>k = rows(c)</code> ve <code>d = cols(x)</code> çalışırken belli olduğu ve her erişim denetlendiği için iç döngüler açılamıyor. Aynı kodda sınırlar sabit yazılınca (<code>0 .. 8</code>, <code>0 .. 4</code>) atama 160 ms'den 85 ms'ye iniyor. C sürümünde <code>d = 4</code>, <code>k = 8</code> derleme anında bilinen sabitler.</li>
+<li><b>matmul</b> (1024³): Marlin'in yerleşik <code>matmul</code>'u 19,3 ms, std::thread'li C++ 19,3 ms, OpenMP'li düz C döngüsü 28,5 ms. Mojo 66 ms: iç döngü skaler kalıyor (yukarıdaki neden).</li>
+<li><b>eleman_par</b>: dört dil de 280–305 ms. İş bellek bant genişliğiyle sınırlı; Marlin'in tek döngüde birleştirip yerinde yazması elle yazılmış döngülerle aynı.</li>
+<li><b>mandel_par</b>: Marlin 61 ms, Mojo 58 ms, C 42 ms, C++ 32 ms. Satırların maliyeti çok farklı (kümenin ortası pahalı). C ve C++ satırları dinamik dağıtıyor; OpenMP'de statik dağıtım (<code>schedule(static)</code>) aynı programı 75–120 ms'ye çıkarıyor. Marlin'in dağıtımı (async-parallel-for'un çok parçaya bölmesi) ve Mojo'nun <code>parallelize</code>'ı ikisinin arasında. İş çalma ya da daha ince parçalar bu farkı kapatır.</li>
+<li><b>kmeans_par</b>: Marlin 192 ms, Mojo 133 ms, C 116 ms, C++ 97 ms. Marlin'de ölçülen ayrım: 20 turda atama 160 ms, güncelleme (birikim) 52 ms. Atama döngüsünde <code>k = rows(c)</code> ve <code>d = cols(x)</code> çalışırken belli olduğu ve her erişim denetlendiği için iç döngüler açılamıyor. Aynı kodda sınırlar sabit yazılınca (<code>0 .. 8</code>, <code>0 .. 4</code>) atama 160 ms'den 85 ms'ye iniyor. C sürümünde <code>d = 4</code>, <code>k = 8</code> derleme anında bilinen sabitler. (C'nin ortancası 173 ms; bu koşuda gürültülüydü.)</li>
 </ul>
 
 <h3>GPU (RTX 4060, kopyalama dahil)</h3>
 <ul>
-<li><b>kmeans_gpu</b>: Marlin 69 ms, blok içi paylaşımlı bellek indirgemesi kullanan CUDA C 67 ms. Aynı Marlin kodu (yalnızca <code>@GPU</code> eklenmiş) elle yazılmış çekirdeklerle başa baş, üstelik sonucu her çalıştırmada aynı.</li>
-<li><b>matmul_gpu</b> (2048³ float): Marlin 11,8 ms, ders kitabı döşemeli CUDA 24,2 ms, cuBLAS 10,8 ms. Marlin'in kayıt döşemeli çekirdeği cuBLAS'a %10 yaklaşıyor. Süreye üç 16 MB'lık kopya dahil olduğundan çekirdekler arasındaki fark burada küçük görünür.</li>
+<li><b>kmeans_gpu</b>: Marlin 69 ms, Mojo 67 ms, CUDA C 66 ms. Mojo ve CUDA sürümleri aynı üç çekirdeği (blok içi paylaşımlı bellek indirgemesi) elle yazıyor; Marlin'de ise aynı CPU kodu yalnızca <code>@GPU</code> eklenerek çalışıyor ve sonuç her çalıştırmada aynı.</li>
+<li><b>matmul_gpu</b> (2048³ float): Marlin 12,0 ms, cuBLAS 11,7 ms, Mojo 22,7 ms, CUDA C 24,3 ms. Mojo ile CUDA aynı ders kitabı döşemeli çekirdeği çalıştırıyor ve süreleri de aynı. Marlin'in kayıt döşemeli çekirdeği cuBLAS'a %2 yaklaşıyor. Süreye üç 16 MB'lık kopya dahil olduğundan çekirdekler arasındaki fark burada küçük görünür.</li>
+<li><b>Mojo'da atomik sıralama</b>: <code>Atomic.fetch_add</code> varsayılan olarak en sıkı sıralamayı (seq_cst, sistem kapsamı) kullanıyor ve her toplamaya bir fence ekliyor. Bu haliyle kmeans_gpu 289 ms sürdü; CUDA'nın <code>atomicAdd</code>'i gibi sıralamasız (<code>Ordering.relaxed</code>) istenince 67 ms'ye indi. Marlin'de birikimler atomik değil, bu sorun yok.</li>
 </ul>
 
 <h3>Yol gösteren bulgular</h3>
@@ -29,9 +30,9 @@
 <li><b>Döngü içi sınır denetimlerini döngü dışına almak</b> (döngünün sınırı matrisin boyutuysa denetim bir kez yapılır): paralel ve sıralı k-means'teki farkın büyük bölümü. CPU tarafındaki en büyük kazanç burada.</li>
 <li><b>Paralel döngülerde dengesiz iş için dinamik dağıtım</b>: mandel_par.</li>
 <li><b>Kısa string iyileştirmesi</b>: string işlerinde C++ ile arayı kapatır.</li>
-<li><b>Derleme süresi</b>: Marlin programları 1,7–6,3 s'de derleniyor (clang 0,1–0,5 s, Mojo 1–3 s). Derleyici debug yapısıyla ölçüldü; sürüm yapısıyla yeniden ölçülmeli.</li>
+<li><b>Derleme süresi</b>: Marlin programları 1,7–6,9 s'de derleniyor (clang 0,1–0,6 s, Mojo 1,0–4,4 s). Derleyici debug yapısıyla ölçüldü; sürüm yapısıyla yeniden ölçülmeli.</li>
 <li><b>Dil eksiği</b>: bilimsel gösterimli ondalık sabit (<code>1.0e300</code>) sözdizimi hatası veriyor; ölçüm programlarında <code>1000000000000.0</code> yazmak gerekti.</li>
 </ol>
 
 <h3>Sınırlar</h3>
-<p>Ölçümler tek bir dizüstü bilgisayarda, WSL2 içinde yapıldı; ısınma ve güç yönetimi yüzünden ±%5–10 oynama olabilir (ortanca süreler tabloda, sayıların üzerine gelince). Mojo 1.3'ün standart kütüphanesinde paralel döngü (<code>parallelize</code>) bulunmadığı için Mojo yalnızca tek çekirdek grubunda; Mojo'nun GPU desteği ölçülmedi. WSL'de Vulkan aygıtı yazılımsal (llvmpipe) olduğu için Marlin'in Vulkan arka ucu ölçülmedi. C'de OpenMP programları gcc ile derlendi (clang'ın libomp'u kurulu değil). Bütün programların sağlama satırları (aynı sonuç) karşılaştırıldı.</p>
+<p>Ölçümler tek bir dizüstü bilgisayarda, WSL2 içinde yapıldı; ısınma ve güç yönetimi yüzünden ±%5–10 oynama olabilir (ortanca süreler tabloda, sayıların üzerine gelince). Mojo'nun paralel ve GPU kütüphaneleri (<code>max.algorithm</code>, <code>max.gpu</code>) yalnızca <code>mojo</code> pip paketinde bulunmuyor; tam kurulum (<code>mojo</code> + <code>max-core</code>) kullanıldı. Mojo programları diğer dillerle aynı düz döngülerle yazıldı; <code>vectorize</code> gibi Mojo'ya özgü elle iyileştirmeler kullanılmadı. WSL'de Vulkan aygıtı yazılımsal (llvmpipe) olduğu için Marlin'in Vulkan arka ucu ölçülmedi. C'de OpenMP programları gcc ile derlendi (clang'ın libomp'u kurulu değil). Bütün programların sağlama satırları (aynı sonuç) karşılaştırıldı.</p>
