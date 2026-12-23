@@ -3,6 +3,8 @@
 # CUDA C ve cuBLAS ile) aynı algoritmayla yazılmıştır. Bu betik hepsini
 # derler, her programı TEKRAR kez çalıştırır ve sonuçları bir TSV dosyasına
 # yazar; rapor.py bu dosyadan HTML raporu üretir.
+# <ad>.ayarli.mojo: aynı işin Mojo'ya özgü elle ayarlanmış sürümü (vectorize,
+# comptime, MAX kütüphanesi); raporda "Mojo (ayarlı)" olarak ayrı gösterilir.
 #
 # Kullanım (WSL / Linux):
 #   bench/diller/olc.sh                    # hepsi
@@ -69,7 +71,7 @@ derle() {
         c)      if grep -q '#pragma omp' "$src"; then "$OMP_CC" $CFLAGS -fopenmp "$src" -o "$out" -lm
                 else "$CC" $CFLAGS "$src" -o "$out" -lm; fi ;;
         cpp)    "$CXX" $CFLAGS -std=c++17 -pthread "$src" -o "$out" ;;
-        mojo)   [ -n "$MOJO" ] && "$MOJO" build "$src" -o "$out" ;;
+        mojo|mojo_ayarli) [ -n "$MOJO" ] && "$MOJO" build "$src" -o "$out" ;;
         cuda)   [ -n "$NVCC" ] && "$NVCC" -O3 -arch=native "$src" -o "$out" ;;
         cublas) [ -n "$NVCC" ] && "$NVCC" -O3 -arch=native "$src" -o "$out" -lcublas ;;
     esac
@@ -96,9 +98,10 @@ fi
 
 printf '%-14s %-7s %10s %10s %9s  %s\n' ad dil en_iyi_ms ortanca derleme sagla
 for ad in "${ADLAR[@]}"; do
-    for dil in marlin c cpp mojo cuda cublas; do
+    for dil in marlin c cpp mojo mojo_ayarli cuda cublas; do
         case $dil in
             marlin) src=$ad.marl ;; c) src=$ad.c ;; cpp) src=$ad.cpp ;; mojo) src=$ad.mojo ;;
+            mojo_ayarli) src=$ad.ayarli.mojo ;;
             cuda) src=$ad.cu ;; cublas) src=$ad.cublas.cu ;;
         esac
         [ -f "$src" ] || continue

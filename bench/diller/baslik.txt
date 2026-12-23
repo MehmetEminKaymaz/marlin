@@ -1,1 +1,1 @@
-Marlin tek çekirdekte C ile başa baş, üç grupta da Mojo'dan hızlı, GPU'da elle yazılmış CUDA'yı yakalıyor; asıl açık paralel k-means
+Marlin düz kodda C ve Mojo ile aynı ligde; matris çarpımında ayarlı Mojo kütüphanesi önde, GPU'da tek @GPU ile elle yazılmış CUDA'yı yakalıyor

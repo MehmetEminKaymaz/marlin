@@ -3,10 +3,13 @@
 
 Kullanım: python3 bench/diller/rapor.py [sonuclar.tsv] [rapor.html]
 Aynı dizinde yorum.html varsa raporun "Değerlendirme" bölümüne olduğu gibi eklenir.
+Ölçülen programların kaynakları rapora gömülür: iş yükü adına tıklanınca açılır.
 """
 import html
+import json
 import math
 import os
+import re
 import sys
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -19,9 +22,14 @@ DILLER = {
     "c": ("C", 2),
     "cpp": ("C++", 3),
     "mojo": ("Mojo", 4),
+    "mojo_ayarli": ("Mojo (ayarlı)", 7),
     "cuda": ("CUDA C", 5),
     "cublas": ("cuBLAS", 6),
 }
+
+# Dil -> kaynak dosyasının uzantısı (iş yükü adına eklenir)
+UZANTI = {"marlin": ".marl", "c": ".c", "cpp": ".cpp", "mojo": ".mojo", "mojo_ayarli": ".ayarli.mojo",
+          "cuda": ".cu", "cublas": ".cublas.cu"}
 
 GRUPLAR = [
     ("tek", "Tek çekirdek", "c",
@@ -56,6 +64,31 @@ ACIKLAMA = {
     "kmeans_gpu": "k-means 2M × 4, 8 küme, 20 tur, GPU",
     "matmul_gpu": "Matris çarpımı 2048³ float32, GPU",
 }
+
+# Ayarlı Mojo sürümlerinde neyin değiştiği (HTML)
+AYARLAMA = {
+    "matmul_dongu": "İç döngü <code>vectorize</code> ile açıkça SIMD.",
+    "kmeans": "Boyutlar derleme anında sabit (<code>comptime</code>); merkezler devrik, 8 uzaklık tek SIMD "
+              "vektöründe, en yakın merkez dalsız seçiliyor.",
+    "kmeans_par": "kmeans'teki ayarlamanın aynısı, paralel sürümde.",
+    "matmul": "MAX çekirdek kütüphanesinin <code>matmul</code>'u (linalg): Marlin'in yerleşik "
+              "<code>matmul</code>'unun karşılığı.",
+    "matmul_gpu": "MAX çekirdek kütüphanesinin GPU <code>matmul</code>'u. Bu GPU'da yalnızca TF32 tensör "
+                  "çekirdekli yolu var (ara hassasiyet daha düşük); bu girdilerde sonuç aynı.",
+}
+
+# GPU'ya özgü API adları (kod miktarı bölümü için)
+GPU_KAVRAM = {
+    "marlin": ["@GPU"],
+    "cuda": ["__global__", "__shared__", "__syncthreads", "atomicAdd", "threadIdx", "blockIdx", "blockDim",
+             "gridDim", "dim3", "<<<", "cudaMalloc", "cudaMemcpy", "cudaMemset", "cudaFree"],
+    "cublas": ["cublasHandle_t", "cublasCreate", "cublasSgemm", "cublasDestroy", "cudaMalloc", "cudaMemcpy",
+               "cudaFree"],
+    "mojo": ["DeviceContext", "enqueue_create_buffer", "enqueue_copy", "enqueue_memset", "enqueue_function",
+             "synchronize", "thread_idx", "block_idx", "block_dim", "grid_dim", "barrier", "stack_allocation",
+             "AddressSpace", "Atomic", "Ordering"],
+}
+GPU_KAVRAM["mojo_ayarli"] = GPU_KAVRAM["mojo"] + ["TileTensor", "row_major"]
 
 
 def oku(yol):
@@ -124,12 +157,51 @@ def geo(oranlar):
     return math.exp(sum(math.log(r) for r in oranlar) / len(oranlar))
 
 
+def yorum_satiri_mi(satir, dil):
+    s = satir.strip()
+    return s.startswith("#") if dil in ("mojo", "mojo_ayarli") else s.startswith("//")
+
+
+def kod_satiri(metin, dil):
+    """Boş ve yalnızca yorum olan satırlar dışındaki satırlar."""
+    return sum(1 for l in metin.splitlines() if l.strip() and not yorum_satiri_mi(l, dil))
+
+
+def gpu_kavramlari(metin, dil):
+    """Koddaki (yorum satırları hariç) GPU'ya özgü API adları: {ad: kaç kez}."""
+    kod = "\n".join(l for l in metin.splitlines() if not yorum_satiri_mi(l, dil))
+    sonuc = {}
+    for k in GPU_KAVRAM.get(dil, []):
+        if k[0].isalnum() or k[0] == "_":
+            n = len(re.findall(r"(?<![A-Za-z0-9_])" + re.escape(k) + r"(?![A-Za-z0-9_])", kod))
+        else:
+            n = kod.count(k)
+        if n:
+            sonuc[k] = n
+    return sonuc
+
+
 meta, satirlar = oku(GIRDI)
 veri = {}  # ad -> dil -> satır
 for s in satirlar:
     veri.setdefault(s["ad"], {})[s["dil"]] = s
 
+TUM_ADLAR = [ad for _, _, _, _, adlar in GRUPLAR for ad in adlar]
+KOD, SATIR = {}, {}  # ad -> dil -> kaynak metni / kod satırı sayısı
+for ad in TUM_ADLAR:
+    for d in DILLER:
+        yol = os.path.join(DIR, ad + UZANTI[d])
+        if os.path.exists(yol):
+            with open(yol, encoding="utf-8") as f:
+                KOD.setdefault(ad, {})[d] = f.read()
+            SATIR.setdefault(ad, {})[d] = kod_satiri(KOD[ad][d], d)
+
 e = html.escape
+
+
+def kod_dugmesi(ad):
+    return (f'<button type="button" class="kodac" data-ad="{e(ad)}" '
+            f'aria-label="{e(ad)}: bütün dillerdeki kodu göster">{e(ad)}</button>')
 
 
 def grafik(grup_id, adlar, taban):
@@ -153,8 +225,10 @@ def grafik(grup_id, adlar, taban):
     sol, sag, ust = 168, 64, 26
     W = 760
     cubuk, aralik, grup_bosluk = 9, 2, 14
-    satir_h = len(diller) * (cubuk + aralik) - aralik + grup_bosluk
-    H = ust + len(satir_listesi) * satir_h + 26
+    # Bir iş yükünde ölçülen dil sayısı satıra göre değişir: satır yüksekliği o satırdaki dillere göre.
+    def satir_dilleri(v):
+        return [d for d in diller if d in v or d == "mojo"]
+    H = ust + sum(len(satir_dilleri(v)) * (cubuk + aralik) - aralik + grup_bosluk for _, v in satir_listesi) + 26
     pw = W - sol - sag
 
     def x(r):
@@ -174,13 +248,14 @@ def grafik(grup_id, adlar, taban):
     y = ust
     for ad, v in satir_listesi:
         t = sayi(v.get(taban, {}).get("en_iyi_ms"))
-        p.append(f'<text class="satir" x="{sol - 10}" y="{y + (len(diller) * (cubuk + aralik)) / 2 + 3:.1f}" text-anchor="end">{e(ad)}</text>')
-        for i, d in enumerate(diller):
+        sd = satir_dilleri(v)
+        p.append(f'<text class="satir kodac" data-ad="{e(ad)}" role="button" tabindex="0" x="{sol - 10}" '
+                 f'y="{y + (len(sd) * (cubuk + aralik)) / 2 + 3:.1f}" text-anchor="end">{e(ad)}</text>')
+        for i, d in enumerate(sd):
             yy = y + i * (cubuk + aralik)
             m = sayi(v.get(d, {}).get("en_iyi_ms"))
             if not (t and m):
-                if d in v or d == "mojo":
-                    p.append(f'<text class="yok" x="{x(1.0) + 4:.1f}" y="{yy + cubuk - 1}">{e(DILLER[d][0])}: {e(v.get(d, {}).get("durum", "yok"))}</text>')
+                p.append(f'<text class="yok" x="{x(1.0) + 4:.1f}" y="{yy + cubuk - 1}">{e(DILLER[d][0])}: {e(v.get(d, {}).get("durum", "yok"))}</text>')
                 continue
             r = m / t
             x0, x1 = sorted((x(1.0), x(r)))
@@ -195,7 +270,7 @@ def grafik(grup_id, adlar, taban):
                 lx = x(r) + (6 if r >= 1 else -6)
                 anchor = "start" if r >= 1 else "end"
                 p.append(f'<text class="deger" x="{lx:.1f}" y="{yy + cubuk - 1}" text-anchor="{anchor}">{oran_yaz(r)}</text>')
-        y += satir_h
+        y += len(sd) * (cubuk + aralik) - aralik + grup_bosluk
     p.append("</svg>")
     lejant = "".join(f'<span class="lej"><i class="s{DILLER[d][1]}"></i>{e(DILLER[d][0])}</span>' for d in diller)
     lejant += f'<span class="lej"><i class="cizgi"></i>{e(DILLER[taban][0])} = 1× (dikey çizgi)</span>'
@@ -222,7 +297,9 @@ def tablo(adlar, taban):
                 continue
             ort = sayi(v[d]["ortanca_ms"])
             cls = ' class="enhizli"' if enIyi and m == enIyi else ""
-            hucre.append(f'<td{cls} title="ortanca {ms_yaz(ort)} ms">{ms_yaz(m)}</td>')
+            n = SATIR.get(ad, {}).get(d)
+            alt = f'<br><small>{n} satır</small>' if n else ""
+            hucre.append(f'<td{cls} title="ortanca {ms_yaz(ort)} ms">{ms_yaz(m)}{alt}</td>')
         t = sayi(v.get(taban, {}).get("en_iyi_ms"))
         mm = sayi(v.get("marlin", {}).get("en_iyi_ms"))
         oran = oran_yaz(mm / t) if t and mm else "–"
@@ -231,7 +308,7 @@ def tablo(adlar, taban):
                   and not sagla_ayni(v[d]["sagla"], referans)]
         sagla = ('<span class="iyi">✓ aynı</span>' if not farkli
                  else f'<span class="kotu">✗ farklı: {e(", ".join(farkli))}</span>')
-        out.append(f'<tr><td class="sol"><b>{e(ad)}</b><br><small>{e(ACIKLAMA.get(ad, ""))}</small></td>'
+        out.append(f'<tr><td class="sol">{kod_dugmesi(ad)}<br><small>{e(ACIKLAMA.get(ad, ""))}</small></td>'
                    f'{"".join(hucre)}<td><b>{oran}</b></td><td>{sagla}</td></tr>')
     out.append("</tbody></table>")
     return '<div class="scroll">' + "".join(out) + "</div>"
@@ -252,7 +329,7 @@ def ozet():
         yorum = ("Marlin daha hızlı" if g < 0.97 else "Marlin daha yavaş" if g > 1.03 else "başa baş")
         kutular.append(f'<div class="kutu"><div class="kbas">{e(baslik)}, {e(DILLER[taban][0])}\'ye göre</div><div class="kdeger">{oran_yaz(g)}</div>'
                        f'<div class="kalt">Marlin / {e(DILLER[taban][0])}, {len(rs)} iş yükünün geometrik ortalaması · {yorum}</div></div>')
-        # Aynı grupta Mojo ile
+        # Aynı grupta Mojo ile (düz programlar)
         rs = []
         for ad in adlar:
             v = veri.get(ad, {})
@@ -263,8 +340,82 @@ def ozet():
         if g:
             yorum = ("Marlin daha hızlı" if g < 0.97 else "Marlin daha yavaş" if g > 1.03 else "başa baş")
             kutular.append(f'<div class="kutu"><div class="kbas">{e(baslik)}, Mojo\'ya göre</div><div class="kdeger">{oran_yaz(g)}</div>'
-                           f'<div class="kalt">Marlin / Mojo, {len(rs)} iş yükünün geometrik ortalaması · {yorum}</div></div>')
+                           f'<div class="kalt">Marlin / Mojo (düz programlar), {len(rs)} iş yükünün geometrik ortalaması · {yorum}</div></div>')
     return '<div class="kutular">' + "".join(kutular) + "</div>"
+
+
+def ayarli_bolumu():
+    """Düz ve ayarlı Mojo programlarının yan yana karşılaştırması."""
+    adlar = [ad for ad in TUM_ADLAR if "mojo_ayarli" in veri.get(ad, {})]
+    if not adlar:
+        return ""
+    satir, rs = [], []
+    for ad in adlar:
+        v = veri[ad]
+        taban = "cuda" if "cuda" in v else "c"
+        m = sayi(v.get("marlin", {}).get("en_iyi_ms"))
+        md = sayi(v.get("mojo", {}).get("en_iyi_ms"))
+        ma = sayi(v["mojo_ayarli"].get("en_iyi_ms"))
+        t = sayi(v.get(taban, {}).get("en_iyi_ms"))
+        if m and ma:
+            rs.append(m / ma)
+        satir.append(
+            f'<tr><td class="sol">{kod_dugmesi(ad)}<br><small>{e(ACIKLAMA.get(ad, ""))}</small></td>'
+            f'<td>{ms_yaz(m)}</td><td>{ms_yaz(md)}</td><td><b>{ms_yaz(ma)}</b></td>'
+            f'<td>{ms_yaz(t)} <small>{e(DILLER[taban][0])}</small></td>'
+            f'<td><b>{oran_yaz(m / ma) if m and ma else "–"}</b></td>'
+            f'<td class="sol aciklama">{AYARLAMA.get(ad, "")}</td></tr>')
+    g = geo(rs)
+    ozet_cumle = (f"Bu {len(rs)} iş yükünde Marlin / ayarlı Mojo geometrik ortalaması <b>{oran_yaz(g)}</b>."
+                  if g else "")
+    return (
+        '<section><h2>Adil karşılaştırma: ayarlı Mojo</h2>'
+        '<p class="not">Yukarıdaki Mojo programları diğer dillerle aynı düz döngülerle yazıldı. Mojo, '
+        'vektörleştirmeyi ve ayarlı kütüphaneleri programcıya bırakır; bu bölüm, Mojo bilen birinin aynı işi '
+        'nasıl yazacağını ölçer. Grafiklerde ve tablolarda "Mojo (ayarlı)" olarak da görünür. '
+        f'{ozet_cumle}</p>'
+        '<div class="scroll"><table><thead><tr><th class="sol">İş yükü</th><th>Marlin</th><th>Mojo (düz)</th>'
+        '<th>Mojo (ayarlı)</th><th>Taban</th><th>Marlin / ayarlı Mojo</th><th class="sol">Ayarlı sürümde ne değişti</th>'
+        '</tr></thead><tbody>' + "".join(satir) + '</tbody></table></div></section>')
+
+
+def kod_miktari_bolumu():
+    # 1. Her grupta, grubun bütün iş yüklerinde bulunan dillerin toplam satırı
+    parcalar = []
+    for gid, baslik, taban, _, adlar in GRUPLAR:
+        diller = [d for d in DILLER if all(d in SATIR.get(ad, {}) for ad in adlar)]
+        toplam = {d: sum(SATIR[ad][d] for ad in adlar) for d in diller}
+        if not toplam:
+            continue
+        enbuyuk = max(toplam.values())
+        satir = "".join(
+            f'<div class="cs"><span class="cad">{e(DILLER[d][0])}</span>'
+            f'<span class="cbar"><i class="s{DILLER[d][1]}" style="width:{100 * n / enbuyuk:.1f}%"></i></span>'
+            f'<span class="cn">{n}</span></div>' for d, n in toplam.items())
+        parcalar.append(f'<div class="cgrup"><h3>{e(baslik)} <small>({len(adlar)} iş yükü, toplam satır)</small></h3>{satir}</div>')
+    # 2. GPU işlerinde GPU'ya özgü kavramlar
+    gpu_satir = []
+    for ad in GRUPLAR[2][4]:
+        for d in DILLER:
+            metin = KOD.get(ad, {}).get(d)
+            if metin is None:
+                continue
+            k = gpu_kavramlari(metin, d)
+            liste = ", ".join(f"{a}" + (f" ×{n}" if n > 1 else "") for a, n in k.items())
+            gpu_satir.append(f'<tr><td class="sol">{kod_dugmesi(ad)}</td><td class="sol">{e(DILLER[d][0])}</td>'
+                             f'<td>{SATIR[ad][d]}</td><td>{len(k)}</td><td>{sum(k.values())}</td>'
+                             f'<td class="sol"><small><code class="duz">{e(liste) or "–"}</code></small></td></tr>')
+    return (
+        '<section><h2>Kod miktarı</h2>'
+        '<p class="not">Satır: boş ve yalnızca yorum olan satırlar dışındaki satırlar; veri hazırlığı, süre ölçümü ve '
+        'sağlama satırı dahil (her dilde aynı iş). İş yükü adına tıklayınca kodlar açılır.</p>'
+        f'<div class="cgruplar">{"".join(parcalar)}</div>'
+        '<h3>GPU işlerinde GPU\'ya özgü kavramlar</h3>'
+        '<p class="not">Kodda geçen GPU\'ya özgü API adları: çekirdek tanımı, iş parçacığı indisleri, paylaşımlı bellek, '
+        'bariyer, atomik işlem, aygıt belleği ve kopyalama. "Farklı": kaç ayrı kavram kullanıldığı; "kullanım": toplam kaç kez geçtiği.</p>'
+        '<div class="scroll"><table><thead><tr><th class="sol">İş yükü</th><th class="sol">Dil</th><th>Satır</th>'
+        '<th>Farklı</th><th>Kullanım</th><th class="sol">Kavramlar</th></tr></thead><tbody>'
+        + "".join(gpu_satir) + '</tbody></table></div></section>')
 
 
 def derleme_tablosu():
@@ -281,6 +432,26 @@ def derleme_tablosu():
             "<th>En uzun (ms)</th><th>Ortanca boyut (KB)</th></tr></thead><tbody>" + "".join(satir) + "</tbody></table>")
 
 
+def kod_verisi():
+    """Pencerenin kullandığı veri: iş yükü -> açıklama, sağlama durumu, her dilin kodu ve sonucu."""
+    sonuc = {}
+    for ad in TUM_ADLAR:
+        v = veri.get(ad, {})
+        diller = []
+        for d in DILLER:
+            if d not in KOD.get(ad, {}):
+                continue
+            diller.append({
+                "dil": DILLER[d][0], "seri": DILLER[d][1], "dosya": ad + UZANTI[d],
+                "ms": ms_yaz(sayi(v.get(d, {}).get("en_iyi_ms"))), "satir": SATIR[ad][d],
+                "yorum": "#" if d in ("mojo", "mojo_ayarli") else "//", "kod": KOD[ad][d]})
+        saglar = [v[d]["sagla"] for d in v if v[d].get("sagla", "-") not in ("-", "")]
+        ayni = bool(saglar) and all(sagla_ayni(s, saglar[0]) for s in saglar)
+        sonuc[ad] = {"aciklama": ACIKLAMA.get(ad, ""), "sagla": saglar[0] if saglar else "",
+                     "ayni": ayni, "diller": diller}
+    return json.dumps(sonuc, ensure_ascii=False).replace("</", "<\\/")
+
+
 baslik_yolu = os.path.join(DIR, "baslik.txt")
 sayfa_basligi = (open(baslik_yolu, encoding="utf-8").read().strip() if os.path.exists(baslik_yolu)
           else "Marlin · C · C++ · Mojo karşılaştırması")
@@ -293,20 +464,20 @@ bolumler = []
 for gid, baslik, taban, aciklama, adlar in GRUPLAR:
     if not any(ad in veri for ad in adlar):
         continue
-    bolumler.append(f'<section><h2>{e(baslik)}</h2><p class="not">{e(aciklama)}</p>'
+    bolumler.append(f'<section><h2>{e(baslik)}</h2><p class="not">{e(aciklama)} İş yükü adına tıklayınca kodlar açılır.</p>'
                     f'{grafik(gid, adlar, taban)}{tablo(adlar, taban)}</section>')
 
 CSS = """
 .viz-root{color-scheme:light;--surface-1:#fff;--page:#e7e4df;--accent:#c8371e;--text-primary:#111;--text-secondary:#5f5b56;
 --grid:#e7e7e7;--axis:#c2c2c2;--border:rgba(11,11,11,.10);--good:#006c10;--bad:#dc3c3d;--wash:rgba(37,125,224,.07);
---series-1:#257de0;--series-2:#f47230;--series-3:#00b894;--series-4:#f2a600;--series-5:#ee7fac;--series-6:#008a17}
+--series-1:#257de0;--series-2:#f47230;--series-3:#00b894;--series-4:#f2a600;--series-5:#ee7fac;--series-6:#008a17;--series-7:#6a4ce2}
 @media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])) .viz-root{color-scheme:dark;--surface-1:#191919;
 --page:#0f0e0d;--accent:#e8664d;--text-primary:#efefef;--text-secondary:#9c9c9c;--grid:#303030;--axis:#474747;--border:rgba(255,255,255,.10);
 --good:#53c556;--bad:#eb6263;--wash:rgba(51,140,237,.12);
---series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#2e8b57}}
+--series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#2e8b57;--series-7:#9887ef}}
 :root[data-theme="dark"] .viz-root{color-scheme:dark;--surface-1:#191919;--page:#0f0e0d;--accent:#e8664d;--text-primary:#efefef;
 --text-secondary:#9c9c9c;--grid:#303030;--axis:#474747;--border:rgba(255,255,255,.10);--good:#53c556;--bad:#eb6263;
---wash:rgba(51,140,237,.12);--series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#2e8b57}
+--wash:rgba(51,140,237,.12);--series-1:#338ced;--series-2:#e76624;--series-3:#00a888;--series-4:#d28e05;--series-5:#e24d8b;--series-6:#2e8b57;--series-7:#9887ef}
 *{box-sizing:border-box}
 *{min-width:0}
 body{margin:0;background:var(--page);color:var(--text-primary);font:16px/1.55 "Schibsted Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
@@ -324,7 +495,8 @@ section,.kart{background:var(--surface-1);border:1px solid var(--border);border-
 .grafik{width:100%;min-width:620px;height:auto;display:block;margin:4px 0 14px}
 .grafik text{font:12px "Schibsted Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif}
 .grafik .eksen{fill:var(--text-secondary);font-variant-numeric:tabular-nums}
-.grafik .satir{fill:var(--text-primary);font-weight:500}
+.grafik .satir{fill:var(--text-primary);font-weight:500;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.grafik .satir:hover,.grafik .satir:focus-visible{fill:var(--accent);outline:none}
 .grafik .deger{fill:var(--text-primary);font-variant-numeric:tabular-nums}
 .grafik .yok{fill:var(--text-secondary);font-style:italic}
 .grafik .izgara{stroke:var(--grid);stroke-width:1}.grafik .taban{stroke:var(--axis);stroke-width:1.5}
@@ -332,39 +504,204 @@ section,.kart{background:var(--surface-1);border:1px solid var(--border);border-
 .s1{fill:var(--series-1);background:var(--series-1)}.s2{fill:var(--series-2);background:var(--series-2)}
 .s3{fill:var(--series-3);background:var(--series-3)}.s4{fill:var(--series-4);background:var(--series-4)}
 .s5{fill:var(--series-5);background:var(--series-5)}.s6{fill:var(--series-6);background:var(--series-6)}
+.s7{fill:var(--series-7);background:var(--series-7)}
 .lejant{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;color:var(--text-secondary)}
 .lej{display:inline-flex;align-items:center;gap:6px}.lej i{display:inline-block;width:12px;height:12px;border-radius:3px}.lej i.cizgi{width:2px;height:14px;border-radius:0;background:var(--axis)}
 table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
 th,td{padding:7px 8px;border-bottom:1px solid var(--grid);text-align:right;vertical-align:top}
 th{color:var(--text-secondary);font-weight:500}.sol{text-align:left}
-td small{color:var(--text-secondary)}td.bos{color:var(--text-secondary)}
+td small{color:var(--text-secondary);font-weight:400}td.bos{color:var(--text-secondary)}
 td.enhizli{font-weight:700}
+td.aciklama{min-width:260px;font-size:13px}
 table.dar{width:auto}
 .iyi{color:var(--good)}.kotu{color:var(--bad);font-weight:600}
 .yorum p,.yorum li{max-width:78ch}.yorum ul{padding-left:20px}
 code{font:13px ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--wash);padding:1px 4px;border-radius:4px}
+code.duz{background:none;padding:0;font-size:12px}
+button{font:inherit;color:inherit}
+.kodac{background:none;border:0;padding:0;font-weight:700;color:var(--text-primary);cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.kodac:hover{color:var(--accent)}.kodac:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+.cgruplar{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px 24px}
+.cgrup h3{margin-top:6px}.cgrup h3 small{color:var(--text-secondary);font-weight:400}
+.cs{display:grid;grid-template-columns:7em minmax(0,1fr) 3em;gap:8px;align-items:center;font-size:13.5px;margin:3px 0}
+.cbar{height:10px}.cbar i{display:block;height:10px;border-radius:0 3px 3px 0}
+.cn{text-align:right;font-variant-numeric:tabular-nums}
+dialog{border:1px solid var(--border);border-radius:12px;padding:0;width:min(1240px,96vw);height:min(900px,92vh);
+background:var(--surface-1);color:var(--text-primary)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+dialog[open]{display:flex;flex-direction:column}
+.p-ust{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:16px 20px 10px;border-bottom:1px solid var(--grid)}
+.p-ust h2{margin:0}.p-ust p{margin:4px 0 0}
+.p-dugmeler{display:flex;gap:8px;flex:none}
+.p-dugmeler button,.kopyala{border:1px solid var(--border);background:var(--page);border-radius:8px;padding:8px 12px;cursor:pointer;min-height:40px}
+.p-dugmeler button[aria-pressed="true"]{background:var(--text-primary);color:var(--surface-1)}
+.p-dugmeler button:focus-visible,.sekme:focus-visible,.kopyala:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#p-sekmeler{display:flex;flex-wrap:wrap;gap:6px;padding:10px 20px 0}
+.sekme{border:1px solid var(--border);border-bottom:0;background:var(--page);border-radius:8px 8px 0 0;padding:8px 12px;cursor:pointer;
+display:inline-flex;gap:8px;align-items:center;font-size:14px;min-height:40px}
+.sekme i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.sekme small{color:var(--text-secondary)}
+.sekme[aria-selected="true"]{background:var(--surface-1);font-weight:700;box-shadow:inset 0 2px 0 var(--accent)}
+#p-govde{flex:1;overflow:auto;padding:0 20px 16px;border-top:1px solid var(--grid)}
+#p-govde.yan{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:14px;padding-top:14px;align-content:start}
+.bolme{display:flex;flex-direction:column;min-height:0}
+.bolme-ust{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0 6px}
+.bolme-ad{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}
+.bolme-ust b{display:inline-flex;gap:8px;align-items:center;white-space:nowrap}.bolme-ust i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.bolme-ust small{color:var(--text-secondary);font-weight:400}.kopyala{flex:none}
+.kopyala{padding:4px 10px;min-height:32px;font-size:13px}
+#p-govde.yan .kod{max-height:62vh}
+pre.kod{margin:0;overflow:auto;background:var(--page);border:1px solid var(--grid);border-radius:8px;padding:10px 0;
+font:12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;counter-reset:n;tab-size:4}
+.ks{display:block;padding:0 14px 0 0;white-space:pre}
+.ks::before{counter-increment:n;content:counter(n);display:inline-block;width:3.2em;padding-right:1em;text-align:right;color:var(--text-secondary);opacity:.6;user-select:none}
+.ky{color:var(--text-secondary);font-style:italic}
+@media (max-width:600px){.p-ust{flex-direction:column}dialog{width:100vw;height:100vh;max-width:none;max-height:none;border-radius:0}}
+"""
+
+SCRIPT = """
+{
+const K = JSON.parse(document.getElementById('kodlar').textContent);
+const dlg = document.getElementById('pencere');
+const sekmeler = document.getElementById('p-sekmeler');
+const govde = document.getElementById('p-govde');
+const yanBtn = document.getElementById('p-yan');
+let ad = null, secili = 0, yanyana = false;
+try { yanyana = localStorage.getItem('kod-yanyana') === '1'; } catch (_) {}
+
+function kodBlogu(d) {
+  const pre = document.createElement('pre');
+  pre.className = 'kod';
+  pre.tabIndex = 0;
+  for (const l of d.kod.replace(/\\n$/, '').split('\\n')) {
+    const s = document.createElement('span');
+    s.className = 'ks' + (l.trim().startsWith(d.yorum) ? ' ky' : '');
+    s.textContent = l + '\\n';
+    pre.append(s);
+  }
+  return pre;
+}
+function bolme(d) {
+  const b = document.createElement('div');
+  b.className = 'bolme';
+  const ust = document.createElement('div');
+  ust.className = 'bolme-ust';
+  const baslik = document.createElement('div');
+  baslik.className = 'bolme-ad';
+  const ad = document.createElement('b');
+  const i = document.createElement('i');
+  i.className = 's' + d.seri;
+  ad.append(i, document.createTextNode(d.dil));
+  const sm = document.createElement('small');
+  sm.textContent = d.dosya + ' · ' + d.ms + ' ms · ' + d.satir + ' satır';
+  baslik.append(ad, sm);
+  const kop = document.createElement('button');
+  kop.type = 'button';
+  kop.className = 'kopyala';
+  kop.textContent = 'Kopyala';
+  kop.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(d.kod); kop.textContent = 'Kopyalandı'; }
+    catch (_) { kop.textContent = 'Kopyalanamadı'; }
+    setTimeout(() => { kop.textContent = 'Kopyala'; }, 1500);
+  });
+  ust.append(baslik, kop);
+  b.append(ust, kodBlogu(d));
+  return b;
+}
+function ciz() {
+  const v = K[ad];
+  document.getElementById('p-baslik').textContent = ad;
+  const sagla = v.ayni ? 'Bütün diller aynı sonucu verdi (sağlama: ' + v.sagla + ').'
+                       : 'Sağlama değerleri farklı: tabloya bakın.';
+  document.getElementById('p-alt').textContent = v.aciklama + '. ' + sagla +
+    ' Süreler, aşağıdaki kodların derlenip çalıştırılmasıyla ölçüldü (en iyi süre).';
+  yanBtn.setAttribute('aria-pressed', String(yanyana));
+  sekmeler.replaceChildren();
+  govde.replaceChildren();
+  govde.className = yanyana ? 'yan' : '';
+  sekmeler.hidden = yanyana;
+  if (yanyana) { for (const d of v.diller) govde.append(bolme(d)); return; }
+  v.diller.forEach((d, j) => {
+    const s = document.createElement('button');
+    s.type = 'button';
+    s.className = 'sekme';
+    s.setAttribute('role', 'tab');
+    s.setAttribute('aria-selected', String(j === secili));
+    s.tabIndex = j === secili ? 0 : -1;
+    const i = document.createElement('i');
+    i.className = 's' + d.seri;
+    const sm = document.createElement('small');
+    sm.textContent = d.ms + ' ms · ' + d.satir + ' satır';
+    s.append(i, document.createTextNode(d.dil), sm);
+    s.addEventListener('click', () => { secili = j; ciz(); sekmeler.children[j].focus(); });
+    sekmeler.append(s);
+  });
+  govde.append(bolme(v.diller[secili]));
+}
+sekmeler.addEventListener('keydown', ev => {
+  if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
+  const n = K[ad].diller.length;
+  secili = (secili + (ev.key === 'ArrowRight' ? 1 : n - 1)) % n;
+  ciz();
+  sekmeler.children[secili].focus();
+});
+function ac(yeni) {
+  if (!K[yeni]) return;
+  ad = yeni; secili = 0;
+  ciz();
+  if (!dlg.open) dlg.showModal();
+}
+document.addEventListener('click', ev => {
+  const t = ev.target.closest('.kodac');
+  if (t) ac(t.dataset.ad);
+});
+document.addEventListener('keydown', ev => {
+  const t = ev.target.closest && ev.target.closest('text.kodac');
+  if (t && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); ac(t.dataset.ad); }
+});
+yanBtn.addEventListener('click', () => {
+  yanyana = !yanyana;
+  try { localStorage.setItem('kod-yanyana', yanyana ? '1' : '0'); } catch (_) {}
+  ciz();
+});
+document.getElementById('p-kapat').addEventListener('click', () => dlg.close());
+dlg.addEventListener('click', ev => { if (ev.target === dlg) dlg.close(); });
+}
 """
 
 sayfa = f"""<!DOCTYPE html>
 <html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Marlin, C, C++ ve Mojo karşılaştırması</title>
-<meta name="claude:search" content="Marlin programlama dilinin C, C++, Mojo ve CUDA ile karşılaştırmalı performans ölçüm raporu. Tek çekirdek, çok çekirdek ve GPU iş yükleri için süre oranlarını yatay çubuk grafiklerle ve tablolarla gösterir. Benchmark raporu, derleyici karşılaştırması.">
+<meta name="claude:search" content="Marlin programlama dilinin C, C++, Mojo ve CUDA ile karşılaştırmalı performans ölçüm raporu. Tek çekirdek, çok çekirdek ve GPU iş yükleri için süre oranlarını yatay çubuk grafiklerle ve tablolarla gösterir; iş yüküne tıklayınca her dilde ölçülen kod sekmeli ya da yan yana açılır. Kod satırı ve GPU kavramı sayıları da var. Benchmark raporu, derleyici karşılaştırması.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
 <style>{CSS}</style></head>
 <body><div class="viz-root"><main>
 <h1>{e(sayfa_basligi)}</h1>
-<p class="alt">{e(meta.get("tarih", ""))} · {e(meta.get("islemci", ""))} · her program {e(meta.get("tekrar", "?"))} kez çalıştırıldı, en iyi süre kullanıldı (tabloda üzerine gelince ortanca görünür). Kalın sayı: o satırın en hızlısı.</p>
+<p class="alt">{e(meta.get("tarih", ""))} · {e(meta.get("islemci", ""))} · her program {e(meta.get("tekrar", "?"))} kez çalıştırıldı, en iyi süre kullanıldı (tabloda üzerine gelince ortanca görünür). Kalın sayı: o satırın en hızlısı. İş yükü adına tıklayınca her dildeki kod açılır.</p>
 {ozet()}
 <section class="yorum"><h2>Değerlendirme</h2>{yorum or '<p class="not">yorum.html yok.</p>'}</section>
 {"".join(bolumler)}
+{ayarli_bolumu()}
+{kod_miktari_bolumu()}
 <section><h2>Derleme süresi ve program boyutu</h2>
 <p class="not">Her dilin bu takımdaki programları için. Marlin derleyicisi hata ayıklama (debug) yapısıyla derlenmiştir; sürüm yapısında derleme daha kısadır.</p>
 <div class="scroll">{derleme_tablosu()}</div></section>
 <section><h2>Ortam ve derleyiciler</h2><div class="scroll"><table class="dar"><tbody>{ortam}</tbody></table></div>
 <p class="not">Yeniden üretmek için: <code>bench/diller/olc.sh</code>, ardından <code>python3 bench/diller/rapor.py</code>.
-Her program süresini kendisi ölçer: veri hazırlığı ve GPU'nun ilk başlatılması süreye girmez.</p></section>
-</main></div></body></html>
+Her program süresini kendisi ölçer: veri hazırlığı ve GPU'nun ilk başlatılması süreye girmez. C ve C++ programları
+yalnızca saat fonksiyonu ve başlıkları içeren <code>ortak.h</code>'yi kullanır.</p></section>
+</main>
+<dialog id="pencere" aria-labelledby="p-baslik">
+<div class="p-ust"><div><h2 id="p-baslik"></h2><p id="p-alt" class="not"></p></div>
+<div class="p-dugmeler"><button type="button" id="p-yan" aria-pressed="false">Yan yana</button><button type="button" id="p-kapat" aria-label="Kapat">Kapat</button></div></div>
+<div id="p-sekmeler" role="tablist" aria-label="Diller"></div>
+<div id="p-govde"></div>
+</dialog>
+</div>
+<script type="application/json" id="kodlar">{kod_verisi()}</script>
+<script>{SCRIPT}</script>
+</body></html>
 """
 with open(CIKTI, "w", encoding="utf-8") as f:
     f.write(sayfa)
