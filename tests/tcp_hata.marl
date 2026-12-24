@@ -1,0 +1,12 @@
+// std.tcp: kullanım hatası programı mesajla durdurur.
+// expect: 1
+// stderr: tcp.read_exact: bayt sayisi negatif olamaz (-1)
+
+import std.tcp as tcp;
+
+func main() -> void {
+    tcp.Server s = tcp.listen_on("127.0.0.1", 0);
+    tcp.Conn c = tcp.connect("127.0.0.1", tcp.local_port(s));
+    string x = tcp.read_exact(c, -1);
+    print(x);
+}

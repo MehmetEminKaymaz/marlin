@@ -1,0 +1,107 @@
+// std.tcp: ham kip, ikili veri, büyük veri, read / read_exact, zaman aşımı
+// ve bağlanılamayan adresler. Sunucu gelen baytları olduğu gibi geri
+// gönderir; "SESSIZ" ile başlayan mesaja yanıt vermez.
+// leaks: 0
+// output: 256 bayt geri geldi: true
+// output: sifir bayti: 0 son bayt: 255
+// output: buyuk veri: 3145728 bayt, ayni: true
+// output: read: abc
+// output: zaman asimi: [] ok=false closed=false zaman asimi
+// output: zaman asimindan sonra: tekrar
+// output: bos port: ok=false
+// output: gecersiz port: gecersiz port: 70000 (1..65535 olmali)
+// output: bilinmeyen ad: ok=false adres cozulemedi: true
+// output: dinlenemeyen port: ok=false
+// output: from_byte / byte_at: A 65 195 169
+
+import std.tcp as tcp;
+import std.string as strs;
+
+func sunucu(tcp.Server s) -> void {
+    bool devam = true;
+    while devam {
+        tcp.Message m = tcp.next(s);
+        if m.closed {
+            tcp.done(m);
+            devam = false;
+        } else if strs.starts_with(m.data, "SESSIZ") {
+            tcp.done(m);
+        } else {
+            tcp.reply(m, m.data);
+        }
+    }
+}
+
+func main() -> void {
+    tcp.Server s = tcp.listen_on("127.0.0.1", 0);
+    tcp.set_raw(s);
+    task<void> t = marl sunucu(s);
+    tcp.Conn c = tcp.connect("127.0.0.1", tcp.local_port(s));
+
+    // 0..255 bütün bayt değerleri
+    string ikili = "";
+    for i in 0 .. 256 {
+        ikili = ikili + strs.from_byte(i);
+    }
+    tcp.send(c, ikili);
+    string geri = tcp.read_exact(c, 256);
+    bool ayni = len(geri) == 256;
+    for i in 0 .. 256 {
+        ayni = ayni && strs.byte_at(geri, i) == i;
+    }
+    print("256 bayt geri geldi: " + str(ayni));
+    print("sifir bayti: " + str(strs.byte_at(geri, 0)) + " son bayt: " + str(strs.byte_at(geri, 255)));
+
+    // 3 MB: 64 KB'lık parçalar gönderilir, her parçanın yankısı okunur.
+    string parca = "0123456789abcdef";
+    while len(parca) < 65536 {
+        parca = parca + parca;
+    }
+    int64 toplam = 0;
+    bool buyukAyni = true;
+    for k in 0 .. 48 {
+        tcp.send(c, parca);
+        string y = tcp.read_exact(c, len(parca));
+        buyukAyni = buyukAyni && y == parca;
+        toplam = toplam + len(y);
+    }
+    print("buyuk veri: " + str(toplam) + " bayt, ayni: " + str(buyukAyni));
+
+    // read: o an gelmiş baytlar (en az bir bayt)
+    tcp.send(c, "abc");
+    string r = "";
+    while len(r) < 3 {
+        r = r + tcp.read(c);
+    }
+    print("read: " + r);
+
+    // Zaman aşımı bağlantıyı kapatmaz.
+    tcp.set_timeout(c, 0.3);
+    tcp.send(c, "SESSIZ");
+    string z = tcp.read(c);
+    print("zaman asimi: [" + z + "] ok=" + str(tcp.ok(c)) + " closed=" + str(tcp.closed(c)) + " " + strs.substr(tcp.error(c), 0, 11));
+    tcp.set_timeout(c, 0.0);
+    tcp.send(c, "tekrar");
+    print("zaman asimindan sonra: " + tcp.read(c));
+    tcp.close(c);
+    await(t);
+    int bosPort = tcp.local_port(s);
+    tcp.close_server(s);
+
+    // Kimsenin dinlemediği port, geçersiz port, çözülemeyen ad
+    tcp.Conn d = tcp.connect("127.0.0.1", bosPort);
+    print("bos port: ok=" + str(d.ok));
+    tcp.Conn e = tcp.connect("127.0.0.1", 70000);
+    print("gecersiz port: " + e.error);
+    tcp.Conn f = tcp.connect_timeout("bu-ad-yok.invalid", 80, 5.0);
+    print("bilinmeyen ad: ok=" + str(f.ok) + " adres cozulemedi: " + str(strs.starts_with(f.error, "adres cozulemedi")));
+
+    // Kullanılan portu ikinci kez dinlemek
+    tcp.Server s1 = tcp.listen_on("127.0.0.1", 0);
+    tcp.Server s2 = tcp.listen_on("127.0.0.1", tcp.local_port(s1));
+    print("dinlenemeyen port: ok=" + str(s2.ok));
+    tcp.close_server(s1);
+
+    string a = strs.from_byte(65);
+    print("from_byte / byte_at: " + a + " " + str(strs.byte_at(a, 0)) + " " + str(strs.byte_at("é", 0)) + " " + str(strs.byte_at("é", 1)));
+}

@@ -258,8 +258,7 @@ static BOOL CALLBACK start_winsock(PINIT_ONCE once, PVOID parameter, PVOID* cont
 
 static int ensure_winsock(void) { return InitOnceExecuteOnce(&winsock_once, start_winsock, NULL, NULL); }
 
-void mr_socket_error_text(char* buffer, size_t size) {
-    const DWORD code = (DWORD)WSAGetLastError();
+static void wsa_error_text(DWORD code, char* buffer, size_t size) {
     char message[256];
     DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code,
                              MAKELANGID(LANG_ENGLISH, SUBLANG_DEFAULT), message, sizeof message, NULL);
@@ -268,11 +267,44 @@ void mr_socket_error_text(char* buffer, size_t size) {
     snprintf(buffer, size, "%s (WSA %lu)", n ? message : "bilinmeyen hata", (unsigned long)code);
 }
 
+void mr_socket_error_text(char* buffer, size_t size) { wsa_error_text((DWORD)WSAGetLastError(), buffer, size); }
+
+// IPv4 adresi: "1.2.3.4" doğrudan, ad ise çözülerek. Başarısızsa 0 ve sebep `error`da.
+static int resolve_ipv4(const char* host, struct in_addr* out, char* error, size_t error_size) {
+    if (inet_pton(AF_INET, host, out) == 1) return 1;
+    struct addrinfo hints, *list = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    const int rc = getaddrinfo(host, NULL, &hints, &list);
+    if (rc != 0 || !list) {
+        char reason[200];
+        wsa_error_text((DWORD)(rc ? rc : WSAHOST_NOT_FOUND), reason, sizeof reason);
+        snprintf(error, error_size, "adres cozulemedi: %s (%s)", host, reason);
+        if (list) freeaddrinfo(list);
+        return 0;
+    }
+    *out = ((struct sockaddr_in*)list->ai_addr)->sin_addr;
+    freeaddrinfo(list);
+    return 1;
+}
+
 mr_socket mr_tcp_listen(int port, int backlog, char* error, size_t error_size) {
+    return mr_tcp_listen_on(NULL, port, backlog, error, error_size);
+}
+
+mr_socket mr_tcp_listen_on(const char* host, int port, int backlog, char* error, size_t error_size) {
     if (!ensure_winsock()) {
         snprintf(error, error_size, "Winsock baslatilamadi");
         return MR_NO_SOCKET;
     }
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof address);
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_port = htons((u_short)port);
+    if (host && *host && !resolve_ipv4(host, &address.sin_addr, error, error_size)) return MR_NO_SOCKET;
+
     SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
     if (s == INVALID_SOCKET) goto fail;
 
@@ -282,11 +314,6 @@ mr_socket mr_tcp_listen(int port, int backlog, char* error, size_t error_size) {
     BOOL yes = TRUE;
     setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&yes, sizeof yes);
 
-    struct sockaddr_in address;
-    memset(&address, 0, sizeof address);
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons((u_short)port);
     if (bind(s, (struct sockaddr*)&address, sizeof address) == SOCKET_ERROR) goto fail;
     if (listen(s, backlog) == SOCKET_ERROR) goto fail;
     return (mr_socket)s;
@@ -295,6 +322,131 @@ fail:
     mr_socket_error_text(error, error_size);
     if (s != INVALID_SOCKET) closesocket(s);
     return MR_NO_SOCKET;
+}
+
+// Engellemeyen bir connect'in bitmesini bekler: 1 bağlandı, 0 zaman aşımı,
+// -1 hata (*code: WSA kodu). (Başarısız bağlantıyı eski Windows sürümlerinde
+// WSAPoll bildirmez; select'in "exceptfds"i bildirir.)
+static int wait_connected(SOCKET s, double deadline, int* code) {
+    for (;;) {
+        fd_set writable, failed;
+        FD_ZERO(&writable);
+        FD_ZERO(&failed);
+        FD_SET(s, &writable);
+        FD_SET(s, &failed);
+        struct timeval tv, *ptv = NULL;
+        if (deadline > 0) {
+            const double left = deadline - mr_monotonic_seconds();
+            if (left <= 0) return 0;
+            tv.tv_sec = (long)(left > 86400 ? 86400 : left);  // (döngü yeniden hesaplar)
+            tv.tv_usec = left > 86400 ? 0 : (long)((left - (double)tv.tv_sec) * 1e6);  // (< 1e6 olmalı)
+            ptv = &tv;
+        }
+        const int n = select(0, NULL, &writable, &failed, ptv);
+        if (n == SOCKET_ERROR) {
+            *code = WSAGetLastError();
+            return -1;
+        }
+        if (n == 0) return 0;
+        int soerr = 0;
+        int length = sizeof soerr;
+        getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&soerr, &length);
+        if (FD_ISSET(s, &writable) && soerr == 0) return 1;
+        *code = soerr ? soerr : WSAECONNREFUSED;
+        return -1;
+    }
+}
+
+mr_socket mr_tcp_connect(const char* host, int port, double timeout_seconds, char* error, size_t error_size) {
+    if (!ensure_winsock()) {
+        snprintf(error, error_size, "Winsock baslatilamadi");
+        return MR_NO_SOCKET;
+    }
+    char service[16];
+    snprintf(service, sizeof service, "%d", port);
+    struct addrinfo hints, *list = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    const int rc = getaddrinfo(host, service, &hints, &list);
+    if (rc != 0 || !list) {
+        char reason[200];
+        wsa_error_text((DWORD)(rc ? rc : WSAHOST_NOT_FOUND), reason, sizeof reason);
+        snprintf(error, error_size, "adres cozulemedi: %s (%s)", host, reason);
+        if (list) freeaddrinfo(list);
+        return MR_NO_SOCKET;
+    }
+    const double deadline = timeout_seconds > 0 ? mr_monotonic_seconds() + timeout_seconds : 0;
+    int code = 0, timed_out = 0;
+    mr_socket result = MR_NO_SOCKET;
+    for (struct addrinfo* a = list; a && result == MR_NO_SOCKET; a = a->ai_next) {
+        SOCKET s = WSASocketW(a->ai_family, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+        if (s == INVALID_SOCKET) {
+            code = WSAGetLastError();
+            continue;
+        }
+        mr_socket_set_nonblocking((mr_socket)s);
+        int connected = 0;
+        if (connect(s, a->ai_addr, (int)a->ai_addrlen) == 0) {
+            connected = 1;
+        } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+            const int w = wait_connected(s, deadline, &code);
+            connected = w == 1;
+            timed_out = w == 0;
+        } else {
+            code = WSAGetLastError();
+        }
+        if (connected) {
+            mr_socket_set_nodelay((mr_socket)s);
+            result = (mr_socket)s;
+        } else {
+            closesocket(s);
+            if (timed_out) break;
+        }
+    }
+    freeaddrinfo(list);
+    if (result == MR_NO_SOCKET) {
+        if (timed_out) {
+            snprintf(error, error_size, "%s:%d baglantisi zaman asimina ugradi (%g sn)", host, port, timeout_seconds);
+        } else {
+            char reason[200];
+            wsa_error_text((DWORD)code, reason, sizeof reason);
+            snprintf(error, error_size, "%s:%d baglanilamadi: %s", host, port, reason);
+        }
+    }
+    return result;
+}
+
+void mr_socket_set_nodelay(mr_socket s) {
+    BOOL yes = TRUE;
+    setsockopt((SOCKET)s, IPPROTO_TCP, TCP_NODELAY, (const char*)&yes, sizeof yes);
+}
+
+int mr_socket_local_port(mr_socket s) {
+    struct sockaddr_storage address;
+    int length = sizeof address;
+    if (getsockname((SOCKET)s, (struct sockaddr*)&address, &length) == SOCKET_ERROR) return -1;
+    if (address.ss_family == AF_INET) return ntohs(((struct sockaddr_in*)&address)->sin_port);
+    if (address.ss_family == AF_INET6) return ntohs(((struct sockaddr_in6*)&address)->sin6_port);
+    return -1;
+}
+
+void mr_socket_peer_text(mr_socket s, char* buffer, size_t size) {
+    struct sockaddr_storage address;
+    int length = sizeof address;
+    char ip[INET6_ADDRSTRLEN] = "";
+    buffer[0] = '\0';
+    if (getpeername((SOCKET)s, (struct sockaddr*)&address, &length) == SOCKET_ERROR) return;
+    if (address.ss_family == AF_INET) {
+        struct sockaddr_in* a = (struct sockaddr_in*)&address;
+        if (inet_ntop(AF_INET, &a->sin_addr, ip, sizeof ip))
+            snprintf(buffer, size, "%s:%d", ip, ntohs(a->sin_port));
+    } else if (address.ss_family == AF_INET6) {
+        struct sockaddr_in6* a = (struct sockaddr_in6*)&address;
+        if (inet_ntop(AF_INET6, &a->sin6_addr, ip, sizeof ip))
+            snprintf(buffer, size, "[%s]:%d", ip, ntohs(a->sin6_port));
+    }
 }
 
 mr_socket mr_tcp_accept(mr_socket server, int* transient) {
@@ -416,5 +568,7 @@ void mr_socket_close(mr_socket s) {
     shutdown((SOCKET)s, SD_SEND);
     closesocket((SOCKET)s);
 }
+
+void mr_socket_shutdown_write(mr_socket s) { shutdown((SOCKET)s, SD_SEND); }
 
 #endif // _WIN32

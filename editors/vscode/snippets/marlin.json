@@ -95,6 +95,35 @@
       "}"
     ]
   },
+  "tcp server": {
+    "prefix": "tcpserve",
+    "description": "std.tcp ile satır satır konuşan sunucu",
+    "body": [
+      "import std.tcp as tcp;",
+      "",
+      "func ${1:komut}(tcp.Message m) -> string {",
+      "\treturn \"OK \" + m.data + \"\\n\";",
+      "}",
+      "",
+      "func main() -> void {",
+      "\ttcp.serve(${2:6380}, ${1:komut});",
+      "}"
+    ]
+  },
+  "tcp client": {
+    "prefix": "tcpconnect",
+    "description": "std.tcp ile bağlanma, satır gönderip okuma",
+    "body": [
+      "tcp.Conn ${1:c} = tcp.connect(\"${2:127.0.0.1}\", ${3:6380});",
+      "if !${1:c}.ok {",
+      "\tprint(${1:c}.error);",
+      "\treturn;",
+      "}",
+      "tcp.send(${1:c}, \"${4:PING}\\n\");",
+      "string ${5:yanit} = tcp.read_line(${1:c});",
+      "tcp.close(${1:c});"
+    ]
+  },
   "postgres query": {
     "prefix": "pgquery",
     "description": "Parametreli sorgu, satırlar struct'a",

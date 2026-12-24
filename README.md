@@ -38,7 +38,7 @@ func main() -> void {
 - **Lightweight tasks.** `marl f(x)` starts a task, `await(t)` takes its result. Waiting never blocks a thread, so thousands of tasks can be in flight.
 - **Matrices as a built-in type.** `matrix<T, N>` with element-wise operators, `matmul`, `transpose` and `sum`. Expressions like `a + b * 2 - c` are fused into one loop, and `matmul` uses tiled kernels on the CPU and the GPU.
 - **Memory you don't manage.** Strings and matrices are freed automatically; list and matrix indices are checked at run time with clear error messages.
-- **A practical standard library.** HTTP/1.1 server and client, typed JSON, PostgreSQL and SQLite (embedded), files, strings, time, random numbers.
+- **A practical standard library.** HTTP/1.1 server and client, TCP client and multi-connection TCP server, typed JSON, PostgreSQL and SQLite (embedded), files, strings, time, random numbers.
 - **Native, self-contained programs.** One executable, no VM and no interpreter. Copy it to another machine and run it.
 - **Tooling.** A VS Code extension with live errors from the real compiler (built-in language server), and `marlin doctor`, which checks your setup and tells you how to fix it.
 

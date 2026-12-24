@@ -1,0 +1,346 @@
+// std.tcp — TCP istemcisi ve çok bağlantılı TCP sunucusu.
+//
+// İSTEMCİ
+//
+//   import std.tcp as tcp;
+//
+//   func main() -> void {
+//       tcp.Conn c = tcp.connect("127.0.0.1", 6380);
+//       if !c.ok {
+//           print(c.error);
+//           return;
+//       }
+//       tcp.send(c, "PING\n");
+//       print(tcp.read_line(c));             // ör. PONG
+//       tcp.close(c);
+//   }
+//
+// Okuma tamponludur: read_line bir satır (sonundaki \n ve \r olmadan),
+// read_exact tam n bayt, read o an gelmiş baytları (en fazla 64 KB) okur;
+// fazlası sonraki okumaya kalır. Okumalar veri gelene kadar bekler; en fazla
+// ne kadar bekleneceğini set_timeout belirler (varsayılan: sınırsız).
+//
+// Her işlemden sonra bağlantının durumu sorulabilir:
+//
+//   tcp.ok(c)       son işlem başarılı mı? (boş satır da geçerli bir satırdır;
+//                   okuma başarısız olunca "" döner ve ok yanlış olur)
+//   tcp.closed(c)   bağlantı artık kullanılamaz: karşı taraf kapattı ya da hata
+//   tcp.error(c)    son hatanın açıklaması ("" yoksa)
+//
+// Zaman aşımı bağlantıyı kapatmaz: ok yanlış olur, closed olmaz; okuma
+// yeniden denenebilir. Karşı taraf kapattığında tamponda satır sonu olmayan
+// baytlar kalmışsa read_line onları son satır olarak döndürür.
+//
+// SUNUCU
+//
+//   func cevap(tcp.Message m) -> string {
+//       return "ECHO " + m.data + "\n";
+//   }
+//
+//   func main() -> void {
+//       tcp.serve(6380, cevap);              // hiç dönmez
+//   }
+//
+// Sunucu gelen baytları MESAJLARA böler. Varsayılan satır kipinde her satır
+// bir mesajdır (sonundaki \n ve \r atılır; en uzun satır 1 MB, set_max_line
+// ile değişir, aşan bağlantı kapanır). Ham kipte (set_raw) mesaj, o an gelmiş
+// baytların tamamıdır (en fazla 64 KB); mesajları program kendisi birleştirir
+// (ör. bağlantı numarasına göre bir map'te).
+//
+// Yanıt, işleyicinin döndürdüğü string'dir; olduğu gibi gönderilir (satır
+// sonunu program ekler). "" döndüren işleyici yanıt göndermez.
+//
+// Sunucu bütün bağlantıları aynı anda bekler (poll): yavaş ya da boştaki bir
+// istemci diğerlerini bekletmez. Bir bağlantının mesajları sırayla işlenir:
+// mesaj yanıtlanmadan aynı bağlantının sonraki mesajı verilmez.
+//
+// ALT SEVİYE KULLANIM
+//
+// serve hiç dönmez. Döngüyü kendiniz kurmak için:
+//
+//   tcp.Server s = tcp.listen(6380);         // ya da listen_on("127.0.0.1", 6380)
+//   if s.ok {
+//       while true {
+//           tcp.Message m = tcp.next(s);
+//           if m.closed {
+//               // m.conn numaralı bağlantı kapandı (veri yok)
+//               tcp.done(m);
+//           } else {
+//               tcp.reply(m, "tamam\n");      // ya da done(m) / drop(m)
+//           }
+//       }
+//   }
+//
+// next'in döndürdüğü her mesaj tam olarak bir kez reply, done ya da drop ile
+// bitirilmelidir; bitirilmeyen mesajın bağlantısı sunucuya geri dönmez.
+//
+//   * m.conn    bağlantının numarası (sunucuda tekil: 1, 2, ...)
+//   * m.data    mesaj (satır kipinde satır sonu olmadan)
+//   * m.closed  bağlantının kapandığını bildiren mesaj: her bağlantı için bir
+//               kez, veri boş. Sebebi önemsizdir (istemci kapattı, hata, zaman
+//               aşımı, drop). serve bunları işleyiciye vermez.
+//
+// EŞZAMANLI SUNUCU
+//
+// serve mesajları sırayla işler. serve_concurrent her mesajı ayrı bir
+// görevde (marl) işler: farklı bağlantıların mesajları bütün çekirdeklerde
+// aynı anda işlenir. İşleyiciler görev kurallarına uymalıdır (global
+// değişkene yazmamalı, paralel döngü içermemeli).
+//
+// Dikkat: await'in aksine TCP çağrıları beklerken iş parçacığını tutar.
+// Görev havuzunda çekirdek sayısı kadar iş parçacığı vardır: görevlerde uzun
+// süre bekleyen okumalar (ör. istemci başına bir görev) havuzu doldurabilir.
+// Bağlantıları beklemek next döngüsünün işidir; görevler işi dağıtır.
+//
+// SINIRLAR
+//
+//   * Aynı anda en fazla 10000 bağlantı. Boştaki bağlantı varsayılan olarak
+//     kapanmaz (set_idle_timeout ile kapanır).
+//   * Yanıtı 30 saniyede alamayan istemcinin bağlantısı kapanır.
+//   * Sunucu IPv4 adreslerinde dinler; istemci IPv4 ve IPv6 adreslerine bağlanır.
+//   * TLS yok: gerekirse önüne bir ters vekil (stunnel, nginx stream) konur.
+//   * Stringler bayt dizisidir: ikili veri de gönderilip alınabilir
+//     (bkz. std.string: from_byte, byte_at).
+
+// C tarafı: runtime/std_tcp.c (soketler: runtime/platform_*.c)
+extern func c_connect(string host, int port, float64 timeout) -> int64;
+extern func c_connect_error() -> string;
+extern func c_set_timeout(int64 conn, float64 seconds) -> void;
+extern func c_send(int64 conn, string data) -> bool;
+extern func c_read(int64 conn, int64 max) -> string;
+extern func c_read_line(int64 conn, int64 max) -> string;
+extern func c_read_exact(int64 conn, int64 n) -> string;
+extern func c_ok(int64 conn) -> bool;
+extern func c_closed(int64 conn) -> bool;
+extern func c_error(int64 conn) -> string;
+extern func c_peer(int64 conn) -> string;
+extern func c_close_write(int64 conn) -> void;
+extern func c_close(int64 conn) -> void;
+
+extern func c_listen(string host, int port, bool or_die) -> int64;
+extern func c_listen_error() -> string;
+extern func c_port(int64 server) -> int;
+extern func c_set_raw(int64 server, bool raw) -> void;
+extern func c_set_max_line(int64 server, int64 bytes) -> void;
+extern func c_set_idle_timeout(int64 server, float64 seconds) -> void;
+extern func c_next(int64 server) -> int64;
+extern func c_message_conn(int64 message) -> int64;
+extern func c_message_data(int64 message) -> string;
+extern func c_message_closed(int64 message) -> bool;
+extern func c_message_peer(int64 message) -> string;
+extern func c_reply(int64 message, string data) -> void;
+extern func c_done(int64 message, bool drop) -> void;
+extern func c_close_server(int64 server) -> void;
+
+// İstemci bağlantısı. `ok` yanlışsa bağlanılamadı; sebebi `error`.
+public struct Conn {
+    int64 handle;
+    bool ok;
+    string error;
+}
+
+// Dinleyen sunucu. `ok` yanlışsa port dinlenemedi; sebebi `error`.
+public struct Server {
+    int64 handle;
+    bool ok;
+    string error;
+}
+
+// Sunucuya gelen mesaj (bkz. SUNUCU).
+public struct Message {
+    int64 handle;           // C tarafındaki mesaj; yanıt buna gönderilir
+    int64 conn;             // bağlantının numarası
+    string data;
+    bool closed;            // bağlantı kapandı (veri yok)
+}
+
+// ---------------------------------------------------------------------------
+// İstemci
+// ---------------------------------------------------------------------------
+
+// `host`:`port`'a bağlanır ("127.0.0.1", "::1" ya da bir ad); en fazla 10
+// saniye bekler.
+public func connect(string host, int port) -> Conn {
+    return connect_timeout(host, port, 10.0);
+}
+
+// connect gibi; bağlanmak için en fazla `seconds` saniye bekler (0: sınırsız).
+public func connect_timeout(string host, int port, float64 seconds) -> Conn {
+    int64 handle = c_connect(host, port, seconds);
+    if handle == 0 {
+        return Conn(0, false, c_connect_error());
+    }
+    return Conn(handle, true, "");
+}
+
+// Okumaların ve gönderimlerin en fazla ne kadar bekleyeceği (saniye; 0: sınırsız).
+public func set_timeout(Conn c, float64 seconds) -> void {
+    c_set_timeout(c.handle, seconds);
+}
+
+// Bütün baytları gönderir. Gönderilemezse yanlış (bağlantı kapanır).
+public func send(Conn c, string data) -> bool {
+    return c_send(c.handle, data);
+}
+
+// O an gelmiş baytlar (en fazla 64 KB); hiç yoksa en az bir bayt gelene kadar bekler.
+public func read(Conn c) -> string {
+    return c_read(c.handle, 65536);
+}
+
+// Bir satır, sonundaki \n ve \r olmadan (en fazla 1 MB).
+public func read_line(Conn c) -> string {
+    return c_read_line(c.handle, 1048576);
+}
+
+// read_line gibi; satır `max` bayttan uzunsa okuma başarısız olur (bağlantı kapanır).
+public func read_line_max(Conn c, int64 max) -> string {
+    return c_read_line(c.handle, max);
+}
+
+// Tam olarak n bayt.
+public func read_exact(Conn c, int64 n) -> string {
+    return c_read_exact(c.handle, n);
+}
+
+// Son işlem başarılı mı?
+public func ok(Conn c) -> bool {
+    return c_ok(c.handle);
+}
+
+// Bağlantı kullanılamaz mı? (Karşı taraf kapattı ya da hata oldu.)
+public func closed(Conn c) -> bool {
+    return c_closed(c.handle);
+}
+
+// Son hatanın açıklaması; yoksa "".
+public func error(Conn c) -> string {
+    return c_error(c.handle);
+}
+
+// Karşı tarafın adresi: "127.0.0.1:6380".
+public func peer(Conn c) -> string {
+    return c_peer(c.handle);
+}
+
+// Yalnızca gönderme yönünü kapatır: karşı taraf verinin bittiğini görür
+// (ör. sunucu son satırı satır sonu olmadan alır), yanıtlar okunmaya devam
+// edilebilir. Sonra send başarısız olur.
+public func close_write(Conn c) -> void {
+    c_close_write(c.handle);
+}
+
+// Bağlantıyı kapatır. Sonra bağlantı kullanılamaz.
+public func close(Conn c) -> void {
+    c_close(c.handle);
+}
+
+// ---------------------------------------------------------------------------
+// Sunucu
+// ---------------------------------------------------------------------------
+
+// Bütün ağ arayüzlerinde `port`u dinler (0: işletim sistemi boş bir port
+// seçer; bkz. local_port).
+public func listen(int port) -> Server {
+    return listen_on("", port);
+}
+
+// Yalnızca `host` adresinde dinler; ör. "127.0.0.1": yalnızca bu
+// bilgisayardan bağlanılabilir.
+public func listen_on(string host, int port) -> Server {
+    int64 handle = c_listen(host, port, false);
+    if handle == 0 {
+        return Server(0, false, c_listen_error());
+    }
+    return Server(handle, true, "");
+}
+
+// Sunucunun dinlediği port (0 ile dinlenmişse işletim sisteminin seçtiği).
+public func local_port(Server s) -> int {
+    return c_port(s.handle);
+}
+
+// Ham kip: mesaj, o an gelmiş baytların tamamıdır (bkz. SUNUCU).
+public func set_raw(Server s) -> void {
+    c_set_raw(s.handle, true);
+}
+
+// Satır kipinde en uzun satır (bayt; varsayılan 1 MB).
+public func set_max_line(Server s, int64 bytes) -> void {
+    c_set_max_line(s.handle, bytes);
+}
+
+// Bu kadar saniye mesaj göndermeyen bağlantı kapanır (0: sınırsız; varsayılan).
+public func set_idle_timeout(Server s, float64 seconds) -> void {
+    c_set_idle_timeout(s.handle, seconds);
+}
+
+// Sıradaki mesajı bekler.
+public func next(Server s) -> Message {
+    int64 handle = c_next(s.handle);
+    return Message(handle, c_message_conn(handle), c_message_data(handle), c_message_closed(handle));
+}
+
+// Mesajı gönderen istemcinin adresi (kapanma mesajında "").
+public func remote(Message m) -> string {
+    return c_message_peer(m.handle);
+}
+
+// Yanıtı gönderir ve mesajı bitirir (bağlantı sonraki mesajını bekler).
+// Kapanma mesajına yanıt gönderilmez.
+public func reply(Message m, string data) -> void {
+    c_reply(m.handle, data);
+}
+
+// Yanıt göndermeden mesajı bitirir.
+public func done(Message m) -> void {
+    c_done(m.handle, false);
+}
+
+// Mesajı bitirir ve bağlantıyı kapatır.
+public func drop(Message m) -> void {
+    c_done(m.handle, true);
+}
+
+// Sunucuyu kapatır. Bütün mesajlar bitirildikten sonra çağrılmalıdır.
+public func close_server(Server s) -> void {
+    c_close_server(s.handle);
+}
+
+func answer(Message m, (Message) -> string handler) -> void {
+    string out = handler(m);
+    if out == "" {
+        done(m);
+    } else {
+        reply(m, out);
+    }
+}
+
+// `port`u dinler ve mesajları sonsuza dek işleyiciye verir; mesajlar sırayla
+// işlenir. Port dinlenemezse program mesajla durur.
+public func serve(int port, (Message) -> string handler) -> void {
+    Server s = Server(c_listen("", port, true), true, "");
+    while true {
+        Message m = next(s);
+        if m.closed {
+            done(m);
+        } else {
+            answer(m, handler);
+        }
+    }
+}
+
+// serve gibi, ama her mesaj ayrı bir görevde (marl) işlenir. Görev kuralları
+// geçerlidir: işleyiciler global değişkene yazamaz ve paralel döngü içeremez
+// (derleyici denetler).
+public func serve_concurrent(int port, (Message) -> string handler) -> void {
+    Server s = Server(c_listen("", port, true), true, "");
+    while true {
+        Message m = next(s);
+        if m.closed {
+            done(m);
+        } else {
+            marl answer(m, handler);   // mesaj ve işleyici göreve kopyalanır
+        }
+    }
+}

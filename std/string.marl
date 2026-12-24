@@ -16,6 +16,8 @@
 @pure extern func c_trim(string s) -> string;
 @pure extern func c_upper(string s) -> string;
 @pure extern func c_lower(string s) -> string;
+@pure extern func c_from_byte(int b) -> string;
+@pure extern func c_byte_at(string s, int64 i) -> int;
 
 // s'in `start` konumundan başlayan `length` baytı. Aralık stringin dışına
 // taşarsa program mesajla durur.
@@ -94,4 +96,17 @@ public func join(list<string> parts, string sep) -> string {
         result = result + parts[i];
     }
     return result;
+}
+
+// Tek baytlık string: from_byte(65) → "A", from_byte(0) → sıfır baytı. İkili
+// veri (ör. std.tcp ile gönderilen bir protokol) kurmak için. b 0..255
+// dışındaysa program mesajla durur.
+public func from_byte(int b) -> string {
+    return c_from_byte(b);
+}
+
+// s'in i. baytı, 0..255 olarak (s[i]'nin char yerine sayı hali). Sınır
+// dışıysa program mesajla durur.
+public func byte_at(string s, int64 i) -> int {
+    return c_byte_at(s, i);
 }

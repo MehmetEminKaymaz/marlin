@@ -143,6 +143,27 @@ typedef int64_t mr_socket;
 // sebebi `error`a yazılır.
 mr_socket mr_tcp_listen(int port, int backlog, char* error, size_t error_size);
 
+// mr_tcp_listen gibi, ama yalnızca `host` adresinde (IPv4: "127.0.0.1" ya da
+// IPv4'e çözülen bir ad, ör. "localhost"). `host` NULL ya da "" ise bütün
+// arayüzler.
+mr_socket mr_tcp_listen_on(const char* host, int port, int backlog, char* error, size_t error_size);
+
+// `host`:`port`'a bağlanır. Ad çözülür (IPv4 ve IPv6); çözülen adresler
+// sırayla denenir. Bütün deneme en fazla `timeout_seconds` sürer (<= 0:
+// sınırsız). Bağlı soket ENGELLEMEYEN kipte ve Nagle kapalı (TCP_NODELAY)
+// döner. Başarısızsa MR_NO_SOCKET; sebebi `error`a yazılır.
+mr_socket mr_tcp_connect(const char* host, int port, double timeout_seconds, char* error, size_t error_size);
+
+// Nagle algoritmasını kapatır: küçük yazmalar bekletilmeden gönderilir
+// (istek / yanıt protokollerinde gecikmeyi düşürür).
+void mr_socket_set_nodelay(mr_socket s);
+
+// Soketin yerel portu (0 ile dinlenmişse işletim sisteminin seçtiği); hata: -1.
+int mr_socket_local_port(mr_socket s);
+
+// Karşı tarafın adresi: "1.2.3.4:5678" ya da "[::1]:5678"; bilinmiyorsa "".
+void mr_socket_peer_text(mr_socket s, char* buffer, size_t size);
+
 // Sıradaki bağlantıyı kabul eder. Başarısızsa MR_NO_SOCKET döner ve
 // `*transient` sebebi söyler:
 //   MR_ACCEPT_FATAL      kalıcı hata
@@ -194,6 +215,10 @@ int mr_poll(mr_pollfd* fds, size_t count, int timeout_ms);
 
 // Yazma yönünü kapatıp (karşı taraf yanıtın bittiğini anlar) soketi bırakır.
 void mr_socket_close(mr_socket s);
+
+// Yalnızca yazma yönünü kapatır: karşı taraf veri bittiğini görür (okuması 0
+// döner), bu taraf okumaya devam edebilir.
+void mr_socket_shutdown_write(mr_socket s);
 
 // Bu iş parçacığındaki son soket hatasının açıklaması.
 void mr_socket_error_text(char* buffer, size_t size);
