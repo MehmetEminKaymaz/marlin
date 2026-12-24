@@ -93,3 +93,18 @@ static int64_t map_case(int64_t s, char first, char last, int shift) {
 int64_t marlin_string_upper(int64_t s) { return map_case(s, 'a', 'z', 'A' - 'a'); }
 
 int64_t marlin_string_lower(int64_t s) { return map_case(s, 'A', 'Z', 'a' - 'A'); }
+
+// Tek baytlık string.
+int64_t marlin_string_from_byte(int32_t b) {
+    if (b < 0 || b > 255) marlin_rt_panic("string.from_byte: bayt 0..255 olmali (bulunan %d)", b);
+    const char c = (char)b;
+    return marlin_rt_str_new(&c, 1);
+}
+
+// s'in i. baytı (0..255).
+int32_t marlin_string_byte_at(int64_t s, int64_t i) {
+    const int64_t size = marlin_str_len(s);
+    if (i < 0 || i >= size)
+        marlin_rt_panic("string.byte_at: indeks sinir disi: %lld (uzunluk %lld)", (long long)i, (long long)size);
+    return (unsigned char)marlin_rt_str_data(s)[i];
+}

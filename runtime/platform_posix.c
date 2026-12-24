@@ -16,7 +16,10 @@
 #include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -175,25 +178,55 @@ static void prepare_socket(int fd) {
     (void)fd;
 }
 
-mr_socket mr_tcp_listen(int port, int backlog, char* error, size_t error_size) {
+static int new_socket(int family) {
 #ifdef SOCK_CLOEXEC
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
 #else
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = socket(family, SOCK_STREAM, 0);
 #endif
+    if (fd >= 0) prepare_socket(fd);
+    return fd;
+}
+
+// IPv4 adresi: "1.2.3.4" doğrudan, ad ise çözülerek. Başarısızsa 0 ve sebep `error`da.
+static int resolve_ipv4(const char* host, struct in_addr* out, char* error, size_t error_size) {
+    if (inet_pton(AF_INET, host, out) == 1) return 1;
+    struct addrinfo hints, *list = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    const int rc = getaddrinfo(host, NULL, &hints, &list);
+    if (rc != 0 || !list) {
+        snprintf(error, error_size, "adres cozulemedi: %s (%s)", host,
+                 rc == EAI_SYSTEM ? strerror(errno) : gai_strerror(rc));
+        if (list) freeaddrinfo(list);
+        return 0;
+    }
+    *out = ((struct sockaddr_in*)list->ai_addr)->sin_addr;
+    freeaddrinfo(list);
+    return 1;
+}
+
+mr_socket mr_tcp_listen(int port, int backlog, char* error, size_t error_size) {
+    return mr_tcp_listen_on(NULL, port, backlog, error, error_size);
+}
+
+mr_socket mr_tcp_listen_on(const char* host, int port, int backlog, char* error, size_t error_size) {
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof address);
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_port = htons((uint16_t)port);
+    if (host && *host && !resolve_ipv4(host, &address.sin_addr, error, error_size)) return MR_NO_SOCKET;
+
+    int fd = new_socket(AF_INET);
     if (fd < 0) goto fail;
-    prepare_socket(fd);
 
     // Program yeniden başlatıldığında, kapanan eski bağlantılar beklerken de
     // aynı port hemen dinlenebilsin.
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
 
-    struct sockaddr_in address;
-    memset(&address, 0, sizeof address);
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons((uint16_t)port);
     if (bind(fd, (struct sockaddr*)&address, sizeof address) < 0) goto fail;
     if (listen(fd, backlog) < 0) goto fail;
     return fd;
@@ -202,6 +235,117 @@ fail:
     snprintf(error, error_size, "%s", strerror(errno));
     if (fd >= 0) close(fd);
     return MR_NO_SOCKET;
+}
+
+// Engellemeyen bir connect'in bitmesini bekler: 1 bağlandı, 0 zaman aşımı,
+// -1 hata (*code: errno).
+static int wait_connected(int fd, double deadline, int* code) {
+    for (;;) {
+        int ms = -1;
+        if (deadline > 0) {
+            const double left = deadline - mr_monotonic_seconds();
+            if (left <= 0) return 0;
+            ms = left > 86400 ? 86400 * 1000 : (int)(left * 1000) + 1;  // (int taşmasın; döngü yeniden hesaplar)
+        }
+        struct pollfd p = {fd, POLLOUT, 0};
+        const int n = poll(&p, 1, ms);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            *code = errno;
+            return -1;
+        }
+        if (n == 0) return 0;
+        int soerr = 0;
+        socklen_t length = sizeof soerr;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &length) < 0) soerr = errno;
+        if (soerr == 0) return 1;
+        *code = soerr;
+        return -1;
+    }
+}
+
+mr_socket mr_tcp_connect(const char* host, int port, double timeout_seconds, char* error, size_t error_size) {
+    char service[16];
+    snprintf(service, sizeof service, "%d", port);
+    struct addrinfo hints, *list = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    const int rc = getaddrinfo(host, service, &hints, &list);
+    if (rc != 0 || !list) {
+        snprintf(error, error_size, "adres cozulemedi: %s (%s)", host,
+                 rc == EAI_SYSTEM ? strerror(errno) : gai_strerror(rc));
+        if (list) freeaddrinfo(list);
+        return MR_NO_SOCKET;
+    }
+    const double deadline = timeout_seconds > 0 ? mr_monotonic_seconds() + timeout_seconds : 0;
+    int code = 0, timed_out = 0;
+    mr_socket result = MR_NO_SOCKET;
+    for (struct addrinfo* a = list; a && result == MR_NO_SOCKET; a = a->ai_next) {
+        int fd = new_socket(a->ai_family);
+        if (fd < 0) {
+            code = errno;
+            continue;
+        }
+        mr_socket_set_nonblocking(fd);
+        int connected = 0;
+        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
+            connected = 1;
+        } else if (errno == EINPROGRESS || errno == EINTR) {
+            const int w = wait_connected(fd, deadline, &code);
+            connected = w == 1;
+            timed_out = w == 0;
+        } else {
+            code = errno;
+        }
+        if (connected) {
+            mr_socket_set_nodelay(fd);
+            result = fd;
+        } else {
+            close(fd);
+            if (timed_out) break;
+        }
+    }
+    freeaddrinfo(list);
+    if (result == MR_NO_SOCKET) {
+        if (timed_out)
+            snprintf(error, error_size, "%s:%d baglantisi zaman asimina ugradi (%g sn)", host, port, timeout_seconds);
+        else
+            snprintf(error, error_size, "%s:%d baglanilamadi: %s", host, port, strerror(code));
+    }
+    return result;
+}
+
+void mr_socket_set_nodelay(mr_socket s) {
+    int yes = 1;
+    setsockopt((int)s, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
+}
+
+int mr_socket_local_port(mr_socket s) {
+    struct sockaddr_storage address;
+    socklen_t length = sizeof address;
+    if (getsockname((int)s, (struct sockaddr*)&address, &length) < 0) return -1;
+    if (address.ss_family == AF_INET) return ntohs(((struct sockaddr_in*)&address)->sin_port);
+    if (address.ss_family == AF_INET6) return ntohs(((struct sockaddr_in6*)&address)->sin6_port);
+    return -1;
+}
+
+void mr_socket_peer_text(mr_socket s, char* buffer, size_t size) {
+    struct sockaddr_storage address;
+    socklen_t length = sizeof address;
+    char ip[INET6_ADDRSTRLEN] = "";
+    buffer[0] = '\0';
+    if (getpeername((int)s, (struct sockaddr*)&address, &length) < 0) return;
+    if (address.ss_family == AF_INET) {
+        const struct sockaddr_in* a = (const struct sockaddr_in*)&address;
+        if (inet_ntop(AF_INET, &a->sin_addr, ip, sizeof ip))
+            snprintf(buffer, size, "%s:%d", ip, ntohs(a->sin_port));
+    } else if (address.ss_family == AF_INET6) {
+        const struct sockaddr_in6* a = (const struct sockaddr_in6*)&address;
+        if (inet_ntop(AF_INET6, &a->sin6_addr, ip, sizeof ip))
+            snprintf(buffer, size, "[%s]:%d", ip, ntohs(a->sin6_port));
+    }
 }
 
 mr_socket mr_tcp_accept(mr_socket server, int* transient) {
@@ -307,6 +451,8 @@ void mr_socket_close(mr_socket s) {
     shutdown((int)s, SHUT_WR);
     close((int)s);
 }
+
+void mr_socket_shutdown_write(mr_socket s) { shutdown((int)s, SHUT_WR); }
 
 void mr_socket_error_text(char* buffer, size_t size) { snprintf(buffer, size, "%s", strerror(errno)); }
 

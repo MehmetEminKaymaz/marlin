@@ -1,0 +1,109 @@
+// std.tcp: satır kipinde yankı sunucusu ve aynı programdaki istemciler.
+// Sunucu döngüsü bir görevde; istemciler main'de. Aynı anda üç bağlantı,
+// tek gönderimde iki satır (pipelining), parça parça gelen satır, \r\n,
+// boş satır, satır sonu olmadan biten son satır ve kapanma mesajları.
+// leaks: 0
+// output: ECHO merhaba
+// output: ECHO bir
+// output: ECHO iki
+// output: ECHO c-1
+// output: ECHO a-1
+// output: ECHO b-1
+// output: [ECHO ]
+// output: ECHO parca parca gelen satir
+// output: ECHO son
+// output: kapandi: true
+// output: tekrar okuma: [] ok=false closed=true baglanti kapandi
+// output: veri 9, kapanma 3
+// output: istemci adresi 127.0.0.1: true
+
+import std.tcp as tcp;
+import std.time as time;
+import std.string as strs;
+
+// Bütün bağlantılar kapanana kadar satırları yankılar; veri mesajı sayısı
+// ve kapanma sayısı "veri V, kapanma K" olarak döner.
+func sunucu(tcp.Server s, int baglanti) -> string {
+    int veri = 0;
+    int kapanan = 0;
+    bool adres = true;
+    while kapanan < baglanti {
+        tcp.Message m = tcp.next(s);
+        if m.closed {
+            kapanan = kapanan + 1;
+            tcp.done(m);
+        } else {
+            veri = veri + 1;
+            adres = adres && strs.starts_with(tcp.remote(m), "127.0.0.1:");
+            tcp.reply(m, "ECHO " + m.data + "\n");
+        }
+    }
+    return "veri " + str(veri) + ", kapanma " + str(kapanan) + "\nistemci adresi 127.0.0.1: " + str(adres);
+}
+
+func main() -> void {
+    tcp.Server s = tcp.listen_on("127.0.0.1", 0);
+    if !s.ok {
+        print(s.error);
+        return;
+    }
+    int port = tcp.local_port(s);
+    task<string> t = marl sunucu(s, 3);
+
+    tcp.Conn a = tcp.connect("127.0.0.1", port);
+    tcp.Conn b = tcp.connect("localhost", port);
+    tcp.Conn c = tcp.connect("127.0.0.1", port);
+    if !a.ok || !b.ok || !c.ok {
+        print("baglanilamadi: " + a.error + b.error + c.error);
+        return;
+    }
+
+    tcp.send(a, "merhaba\n");
+    print(tcp.read_line(a));
+
+    // İki satır tek gönderimde; ikincisi iki parçada ve \r\n ile biter.
+    tcp.send(b, "bir\nik");
+    tcp.send(b, "i\r\n");
+    print(tcp.read_line(b));
+    print(tcp.read_line(b));
+
+    // Üç bağlantı aynı anda bekler; yanıtlar ters sırada okunur.
+    tcp.send(a, "a-1\n");
+    tcp.send(b, "b-1\n");
+    tcp.send(c, "c-1\n");
+    string yc = tcp.read_line(c);
+    string ya = tcp.read_line(a);
+    string yb = tcp.read_line(b);
+    print(yc);
+    print(ya);
+    print(yb);
+
+    // Boş satır da bir mesajdır.
+    tcp.send(a, "\n");
+    print("[" + tcp.read_line(a) + "]");
+
+    // Satır, aralarında bekleme olan üç parçada gelir.
+    tcp.send(c, "parca ");
+    time.sleep(0.05);
+    tcp.send(c, "parca gelen");
+    time.sleep(0.05);
+    tcp.send(c, " satir\n");
+    print(tcp.read_line(c));
+
+    tcp.close(c);
+
+    // Satır sonu olmadan biten son satır: istemci gönderme yönünü kapatınca
+    // sunucu onu son mesaj olarak verir, yanıtlar ve bağlantıyı kapatır.
+    tcp.send(b, "son");
+    tcp.close_write(b);
+    print(tcp.read_line(b));
+    string x = tcp.read_line(b);
+    print("kapandi: " + str(tcp.closed(b)));
+    print("tekrar okuma: [" + x + "] ok=" + str(tcp.ok(b)) + " closed=" + str(tcp.closed(b)) + " " + tcp.error(b));
+
+    tcp.close(a);
+    tcp.close(b);
+    string sonuc = await(t);
+    print(sonuc);
+    tcp.close_server(s);
+}

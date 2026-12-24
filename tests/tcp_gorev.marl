@@ -1,0 +1,68 @@
+// std.tcp ile görevler: sunucu her mesajı ayrı bir görevde yanıtlar
+// (bağlantı başka bir iş parçacığından sunucuya geri verilir). 40 istemci
+// aynı anda bağlı; her biri 25 tur boyunca bir sayı gönderir ve karesini
+// bekler. Gönderimler bütün istemcilere birden yapılır, yanıtlar sonra
+// okunur: sunucu bağlantıları aynı anda beklemezse program kilitlenir.
+// leaks: 0
+// output: 1000 yanit, hepsi dogru: true
+// output: sunucu: 1000 mesaj, 40 kapanma
+
+import std.tcp as tcp;
+
+func kare(tcp.Message m) -> void {
+    int64 n = to_int(m.data);
+    tcp.reply(m, str(n * n) + "\n");
+}
+
+func sunucu(tcp.Server s, int baglanti) -> string {
+    int mesaj = 0;
+    int kapanan = 0;
+    list<task<void>> isler = [];
+    while kapanan < baglanti {
+        tcp.Message m = tcp.next(s);
+        if m.closed {
+            kapanan = kapanan + 1;
+            tcp.done(m);
+        } else {
+            mesaj = mesaj + 1;
+            push(isler, marl kare(m));
+        }
+    }
+    for t in isler {
+        await(t);
+    }
+    free(isler);
+    return "sunucu: " + str(mesaj) + " mesaj, " + str(kapanan) + " kapanma";
+}
+
+func main() -> void {
+    int n = 40;
+    int tur = 25;
+    tcp.Server s = tcp.listen_on("127.0.0.1", 0);
+    int port = tcp.local_port(s);
+    task<string> t = marl sunucu(s, n);
+
+    list<tcp.Conn> baglantilar = [];
+    for i in 0 .. n {
+        push(baglantilar, tcp.connect("127.0.0.1", port));
+    }
+    int dogru = 0;
+    for k in 0 .. tur {
+        for i in 0 .. n {
+            tcp.send(baglantilar[i], str(i * 100 + k) + "\n");
+        }
+        for i in 0 .. n {
+            int64 x = i * 100 + k;
+            if to_int(tcp.read_line(baglantilar[i])) == x * x {
+                dogru = dogru + 1;
+            }
+        }
+    }
+    for i in 0 .. n {
+        tcp.close(baglantilar[i]);
+    }
+    free(baglantilar);
+    print(str(dogru) + " yanit, hepsi dogru: " + str(dogru == n * tur));
+    print(await(t));
+    tcp.close_server(s);
+}

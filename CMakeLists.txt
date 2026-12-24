@@ -275,6 +275,7 @@ add_library(marlinrt STATIC
         runtime/std_time.c
         runtime/std_random.c
         runtime/std_http.c
+        runtime/std_tcp.c
         runtime/http_parser.c
         runtime/http_parser.h
         runtime/marlin_task.c
