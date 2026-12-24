@@ -278,6 +278,34 @@ int32_t marlin_gpu_usable(int32_t requirements) {
     return chosen != BACKEND_NONE;
 }
 
+// std.gpu (bkz. std/gpu.marl): int64 kullanan (float64 kullanmayan) bir
+// @GPU fonksiyon bu iş parçacığından şimdi çağrılsa hangi arka uçta çalışırdı.
+static int std_gpu_choice(int32_t needs) {
+    return marlin_gpu_usable(needs) ? backend : BACKEND_NONE;
+}
+
+static const int32_t STD_GPU_NEEDS = MARLIN_GPU_NEEDS_INT64 | MARLIN_GPU_NEEDS_WIDE_GROUP;
+
+int64_t marlin_gpu_backend(void) {
+    const int chosen = std_gpu_choice(STD_GPU_NEEDS);
+    return marlin_rt_str_from_text(chosen == BACKEND_CUDA ? "cuda" : chosen == BACKEND_VULKAN ? "vulkan" : "cpu");
+}
+
+int64_t marlin_gpu_device(void) {
+    const int chosen = std_gpu_choice(STD_GPU_NEEDS);
+    return marlin_rt_str_from_text(chosen == BACKEND_CUDA     ? cudaDeviceName
+                                   : chosen == BACKEND_VULKAN ? vk_backend_device_name()
+                                                              : "");
+}
+
+// Aynı aygıt float64 de yapabiliyor mu (float64 kullanan fonksiyon da orada
+// çalışır mı)? GPU yoksa false.
+int32_t marlin_gpu_has_float64(void) {
+    const int plain = std_gpu_choice(STD_GPU_NEEDS);
+    if (plain == BACKEND_NONE) return 0;
+    return std_gpu_choice(STD_GPU_NEEDS | MARLIN_GPU_NEEDS_FLOAT64 | MARLIN_GPU_NEEDS_INT64_ATOMICS) == plain;
+}
+
 // ---------------------------------------------------------------------------
 // Yardımcılar (CUDA)
 // ---------------------------------------------------------------------------

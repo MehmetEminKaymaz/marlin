@@ -1,0 +1,15 @@
+// std.gpu: @GPU fonksiyonların çalışacağı arka uç. Cevap makineye göre
+// değişir (cuda / vulkan / cpu); test yalnızca geçerli bir cevap olduğuna ve
+// arka uç, aygıt adı ve float64 cevabının tutarlı olduğuna bakar.
+// output: true
+// output: true
+// output: true
+import std.gpu as gpu;
+
+func main() -> void {
+    string b = gpu.backend();
+    print(b == "cuda" || b == "vulkan" || b == "cpu");
+    string d = gpu.device();
+    print((b == "cpu") == (d == ""));
+    print(b != "cpu" || !gpu.has_float64());
+}

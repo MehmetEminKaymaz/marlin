@@ -1,0 +1,35 @@
+// std.gpu — @GPU fonksiyonların çalışacağı aygıt.
+//
+//   import std.gpu as gpu;
+//
+//   string b = gpu.backend();    // "cuda", "vulkan" ya da "cpu"
+//   string d = gpu.device();     // "NVIDIA GeForce RTX 4060 Laptop GPU" ("cpu": "")
+//   bool f = gpu.has_float64();  // aygıt float64 de yapabiliyor mu
+//
+// backend: int64 kullanan (float64 kullanmayan) bir @GPU fonksiyon bu iş
+// parçacığından şimdi çağrılsa nerede çalışırdı. GPU yoksa "cpu": @GPU
+// fonksiyonun CPU kopyası çalışır. MARLIN_GPU ortam değişkenine uyar
+// (MARLIN_GPU=cpu ise "cpu"). Programın CPU ile GPU arasında kendisi seçim
+// yapması için (küçük işlerde CPU daha hızlıdır).
+//
+// has_float64: aynı aygıt float64 (ve 64 bitlik atomik birikim) de yapabiliyor mu.
+// Yapamıyorsa (Apple GPU'ları, bazı Intel kartlar) float64 kullanan @GPU
+// fonksiyon CPU kopyasıyla çalışır. GPU yoksa false. Tüketici kartlarında
+// float64 yapılabilse de float32'den çok yavaştır.
+
+// C tarafı: runtime/marlin_gpu.c
+extern func c_backend() -> string;
+extern func c_device() -> string;
+extern func c_has_float64() -> bool;
+
+public func backend() -> string {
+    return c_backend();
+}
+
+public func device() -> string {
+    return c_device();
+}
+
+public func has_float64() -> bool {
+    return c_has_float64();
+}
