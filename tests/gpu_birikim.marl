@@ -1,0 +1,183 @@
+// @GPU fonksiyonlarda paralel döngü birikimi: sayı değişkenine (GPU'da ayrılan
+// bir yuvaya) ve matris elemanına. GPU'da her iş parçacığı kendi kopyasında
+// biriktirir, kopyalar blokta birleşir, blok sonucu hedefe atomik eklenir;
+// kopyaya sığmayan hedefe (128 elemandan çok) doğrudan atomik biriktirilir.
+// Değerler tam sayı ya da 0.5'in katları: toplama sırası sonucu değiştirmez.
+// output: 500000500000 499750000.0 1 1000000 -42
+// output: 1.5 999.5 4294967295 3
+// output: 100000 100000 100000.0 2000000.0
+// output: 1000 1000 1000.0
+// output: 2.5 7.5 12.5 17.5
+// output: 7.5 7.5 15.0 15.0
+// output: 1600.0 160
+// output: 0 0.0
+
+@GPU
+func toplamlar(matrix<int64, 1> v, matrix<float64, 1> f) -> matrix<float64, 1> {
+    int n = shape(v, 0);
+    int64 t = 0;
+    float64 ft = 0.0;
+    int64 enk = 1000000000;
+    int64 enb = -1;
+    int64 sabit = -42;
+    float64 fmin = 1000000.0;
+    float64 fmax = -1.0;
+    uint64 uenk = 4294967295;
+    uint uenb = 3;
+    parallel for i in 0 .. n {
+        t = t + v[i];
+        ft = ft + f[i];
+        enk = min(enk, v[i]);
+        enb = max(enb, v[i]);
+        fmin = min(fmin, f[i] + 1.5);
+        fmax = max(f[i], fmax);
+        uint64 u = 4294967295 + v[i];
+        uenk = min(uenk, u);
+        uenb = max(uenb, 1);
+    }
+    parallel for i in 0 .. 0 { sabit = sabit + 1; }
+    matrix<float64, 1> r = zeros(10);
+    // Sonuçlar matrise (GPU'da matris elemanına yalnızca paralel döngüde yazılır).
+    parallel for i in 0 .. 9 {
+        if i == 0 { r[i] = t; }
+        else if i == 1 { r[i] = ft; }
+        else if i == 2 { r[i] = enk; }
+        else if i == 3 { r[i] = enb; }
+        else if i == 4 { r[i] = sabit; }
+        else if i == 5 { r[i] = fmin; }
+        else if i == 6 { r[i] = fmax; }
+        else if i == 7 { r[i] = uenk; }
+        else if i == 8 { r[i] = uenb; }
+    }
+    return r;
+}
+
+// Histogram: küçük hedef (iş parçacığı kopyası) ve büyük hedef (doğrudan atomik).
+@GPU
+func histogram(matrix<int64, 1> v, int kutular) -> matrix<int64, 1> {
+    int n = shape(v, 0);
+    matrix<int64, 1> h = zeros(kutular);
+    parallel for i in 0 .. n {
+        int64 k = v[i] % kutular;
+        h[k] = h[k] + 1;
+    }
+    return h;
+}
+
+@GPU
+func histogram2(matrix<float64, 1> f, int satir) -> matrix<float64> {
+    int n = shape(f, 0);
+    matrix<float64> h = zeros(satir, 2);
+    parallel for i in 0 .. n {
+        h[i % satir, i % 2] = h[i % satir, i % 2] + 1.0;
+    }
+    return h;
+}
+
+// Küçük k-means (tamsayı koordinatlı noktalar: toplamlar tam).
+@GPU
+func ata(matrix<float64> x, matrix<float64> c) -> matrix<int, 1> {
+    int n = rows(x);
+    int k = rows(c);
+    matrix<int, 1> a = zeros(n);
+    parallel for i in 0 .. n {
+        float64 enIyi = 1000000000.0;
+        int secilen = 0;
+        for j in 0 .. k {
+            float64 dx = x[i, 0] - c[j, 0];
+            float64 dy = x[i, 1] - c[j, 1];
+            float64 u = dx * dx + dy * dy;
+            if u < enIyi { enIyi = u; secilen = j; }
+        }
+        a[i] = secilen;
+    }
+    return a;
+}
+
+@GPU
+func guncelle(matrix<float64> x, matrix<int, 1> a, int k) -> matrix<float64> {
+    int n = rows(x);
+    matrix<float64> toplam = zeros(k, 2);
+    matrix<float64> say = zeros(k, 1);
+    parallel for i in 0 .. n {
+        int j = a[i];
+        say[j, 0] = say[j, 0] + 1.0;
+        toplam[j, 0] = toplam[j, 0] + x[i, 0];
+        toplam[j, 1] = toplam[j, 1] + x[i, 1];
+    }
+    matrix<float64> c = zeros(k, 2);
+    parallel for j in 0 .. k {
+        c[j, 0] = toplam[j, 0] / say[j, 0];
+        c[j, 1] = toplam[j, 1] / say[j, 1 - 1];
+    }
+    return c;
+}
+
+@GPU
+func kmeans(matrix<float64> x, matrix<float64> c0, int turlar) -> matrix<float64> {
+    matrix<float64> c = c0;
+    for tur in 0 .. turlar { c = guncelle(x, ata(x, c), rows(c)); }
+    return c;
+}
+
+@GPU
+func kare_hata(matrix<float64> x, matrix<float64> c) -> float64 {
+    matrix<int, 1> a = ata(x, c);
+    float64 h = 0.0;
+    int bos = 0;
+    parallel for i in 0 .. rows(x) {
+        float64 dx = x[i, 0] - c[a[i], 0];
+        float64 dy = x[i, 1] - c[a[i], 1];
+        h = h + dx * dx + dy * dy;
+        if a[i] > 100 { bos = bos + 1; }
+    }
+    return h + bos;
+}
+
+func main() -> void {
+    int n = 1000000;
+    matrix<int64, 1> v = zeros(n);
+    matrix<float64, 1> f = zeros(n);
+    for i in 0 .. n {
+        v[i] = i + 1;
+        f[i] = (i % 2000) * 0.5;
+    }
+    matrix<float64, 1> r = toplamlar(v, f);
+    int64 t = r[0];
+    int64 enk = r[2];
+    int64 enb = r[3];
+    int64 sabit = r[4];
+    uint64 uenk = r[7];
+    int uenb = r[8];
+    print(t, r[1], enk, enb, sabit);
+    print(r[5], r[6], uenk, uenb);
+
+    matrix<int64, 1> h = histogram(v, 10);
+    matrix<int64, 1> hb = histogram(v, 1000);
+    matrix<float64> h2 = histogram2(f, 500);
+    print(h[0], h[9], sum(h2) / 10, h2[499, 1] * 1000);
+    print(hb[0], hb[999], sum(h2) / 1000);
+
+    // Dört kümelik noktalar: (0..4, 0..4) + merkezler (0,0), (10,0), (0,10), (10,10)
+    matrix<float64> x = zeros(400, 2);
+    for i in 0 .. 400 {
+        int kume = i / 100;
+        x[i, 0] = (kume % 2) * 10 + i % 5;
+        x[i, 1] = (kume / 2) * 10 + (i / 5) % 5 + 3;
+    }
+    matrix<float64> c0 = zeros(4, 2);
+    c0[0, 0] = 1.0; c0[0, 1] = 1.0;
+    c0[1, 0] = 9.0; c0[1, 1] = 1.0;
+    c0[2, 0] = 1.0; c0[2, 1] = 9.0;
+    c0[3, 0] = 9.0; c0[3, 1] = 9.0;
+    matrix<float64> c = kmeans(x, c0, 5);
+    print(c[0, 0] + 0.5, c[1, 0] - 4.5, c[2, 0] + 10.5, c[3, 0] + 5.5);
+    print(c[0, 1] + 2.5, c[1, 1] + 2.5, c[2, 1], c[3, 1]);
+    print(kare_hata(x, c), 400 * 4 / 10);
+
+    // Boş girdi
+    matrix<int64, 1> bos = zeros(0);
+    matrix<float64, 1> bosf = zeros(0);
+    matrix<float64, 1> rb = toplamlar(bos, bosf);
+    print(sum(histogram(bos, 10)), rb[0]);
+}

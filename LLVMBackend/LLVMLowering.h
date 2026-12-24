@@ -48,6 +48,14 @@ GpuToolchain findGpuToolchain();
 /// `stopAfterGpuSplit`: GPU çekirdekleri ayrıldıktan sonra dur (incelemek için).
 bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool stopAfterGpuSplit = false);
 
+/// --fast-math: programdaki ondalıklı işlemlerin sırası ve biçimi değişebilir
+/// (birleşme, FMA, işaretli sıfır, 1/x ile çarpma, yaklaşık matematik).
+/// NaN ve sonsuzluk kuralları korunur. Kod üretiminden hemen sonra, indirme
+/// pass'lerinden önce çağrılmalı: sum()'ın sabit sıralı toplaması
+/// (ReproducibleSum) sonradan üretildiği için bu bayrakları almaz ve
+/// --fast-math ile de aynı sonucu verir.
+void relaxFloatingPoint(mlir::ModuleOp module);
+
 /// llvm dialect'indeki modülü LLVM IR'a çevirir ve programın giriş noktasını
 /// C çalışma zamanının beklediği `i32 main()` biçimine getirir. Başarısızsa
 /// nullptr döner.

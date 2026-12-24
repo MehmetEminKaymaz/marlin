@@ -1,0 +1,12 @@
+// expect: 1
+// output: c
+// stderr: string indeksi sinir disinda (indeks -1, uzunluk 3)
+// Negatif indeks de (derleyicinin ürettiği hızlı yolda işaretsiz
+// karşılaştırmayla) sınır dışı sayılır; C'deki hata mesajı verilir.
+func main() -> void {
+    string s = "abc";
+    int64 i = 2;
+    print(s[i]);
+    i = i - 3;
+    print(s[i]);
+}

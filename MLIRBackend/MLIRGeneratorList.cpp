@@ -52,11 +52,12 @@ mlir::Value MLIRGenerator::adoptElement(mlir::Value value, const SemType& type, 
 }
 
 mlir::Value MLIRGenerator::borrowElement(mlir::Value stored, const SemType& type,
-                                         mlir::Location loc) {
+                                         mlir::Location loc, bool borrowed) {
     // Matris, ifade içinde tensor olarak görülür (salt okunur: bellek listenindir).
     if (type.isMatrix()) return matrixManager.toTensor(stored, /*writable=*/false, loc);
-    // String / task: okunan değer bu deyimin başvurusu olur (bkz. MLIRGeneratorString.cpp).
-    if (isHandle(type)) {
+    // String / task: okunan değer bu deyimin başvurusu olur (bkz. MLIRGeneratorString.cpp);
+    // deyimde eleman bırakılamıyorsa ödünç alınır (bkz. AST/SemaRefcount.cpp).
+    if (isHandle(type) && !borrowed) {
         retainHandle(stored, type, loc);
         handleResult(stored, type);
     }
@@ -83,14 +84,18 @@ MLIRGenerator::Values MLIRGenerator::emitElement(ArrayAccessExpr* node, size_t b
     Expression* list = node->target.get();
     const std::vector<SemLeaf> columns = leavesOf(list->type);
 
-    Values cells = emitLeaves(list, begin, count);
+    // Sürümlenen döngünün hızlı gövdesi: veri döngüden önce okundu, indeks
+    // döngüye girerken denetlendi.
+    const Values* fast = versionedColumns(node);
+    Values cells = fast ? Values{} : emitLeaves(list, begin, count);
     mlir::Value index = toIndex(emitExpr(node->indices[0].get()), node->indices[0]->type, loc);
 
     Values values;
     for (size_t i = 0; i < count; ++i) {
-        mlir::Value stored = listManager.loadElement(cells[i], index, node->line, loc,
-                                                     /*checked=*/i == 0);
-        values.push_back(borrowElement(stored, columns[begin + i].type.elementType(), loc));
+        mlir::Value stored = fast
+            ? listManager.loadAt((*fast)[begin + i], index, loc)
+            : listManager.loadElement(cells[i], index, node->line, loc, /*checked=*/i == 0);
+        values.push_back(borrowElement(stored, columns[begin + i].type.elementType(), loc, node->borrowed));
     }
     return values;
 }
@@ -214,14 +219,17 @@ void MLIRGenerator::assignElement(AssignmentStmt* node) {
     Expression* list = access->target.get();
     const std::vector<SemLeaf> columns = leavesOf(list->type);
 
-    Values cells = emitLeaves(list, begin, count);
+    const Values* fast = versionedColumns(access);
+    Values cells = fast ? Values(fast->begin() + begin, fast->begin() + begin + count)
+                        : emitLeaves(list, begin, count);
     mlir::Value index = toIndex(emitExpr(access->indices[0].get()), access->indices[0]->type, loc);
     Values values = emitLeaves(node->value.get());
 
     std::vector<SemType> types;
     for (size_t i = 0; i < count; ++i) types.push_back(columns[begin + i].type.elementType());
     adoptOwnedValues(values, types, node->line, loc);
-    writeElement(cells, types, index, values, node->line, loc, /*checked=*/true);
+    writeElement(cells, types, index, values, node->line, loc, /*checked=*/!fast,
+                 /*cellsAreData=*/fast != nullptr);
     flushTemporaries(loc);
 }
 
@@ -240,22 +248,36 @@ void MLIRGenerator::adoptOwnedValues(Values& values, llvm::ArrayRef<SemType> typ
 // ilk sütunda denetlenir.
 void MLIRGenerator::writeElement(const Values& cells, llvm::ArrayRef<SemType> types,
                                  mlir::Value index, const Values& values, int line,
-                                 mlir::Location loc, bool checked) {
+                                 mlir::Location loc, bool checked, bool cellsAreData) {
     for (size_t i = 0; i < cells.size(); ++i) {
         const SemType& type = types[i];
         const bool check = checked && i == 0;
+        auto load = [&](bool withCheck) {
+            return cellsAreData ? listManager.loadAt(cells[i], index, loc)
+                                : listManager.loadElement(cells[i], index, line, loc, withCheck);
+        };
+        auto store = [&](bool withCheck) {
+            if (cellsAreData) listManager.storeAt(cells[i], index, values[i], loc);
+            else listManager.storeElement(cells[i], index, values[i], line, loc, withCheck);
+        };
         if (type.isArray()) {
             // Elemanın dizisi yerinde kalır; içeriği değişir.
-            mlir::Value stored = listManager.loadElement(cells[i], index, line, loc, check);
+            mlir::Value stored = load(check);
             copyArray(values[i], stored, type, /*releaseOld=*/true, loc);
         } else if (type.isMatrix() || isHandle(type)) {
-            mlir::Value old = listManager.loadElement(cells[i], index, line, loc, check);
-            listManager.storeElement(cells[i], index, values[i], line, loc, /*checked=*/false);
+            mlir::Value old = load(check);
+            store(/*withCheck=*/false);
             releaseElement(old, type, loc);
         } else {
-            listManager.storeElement(cells[i], index, values[i], line, loc, check);
+            store(check);
         }
     }
+}
+
+const MLIRGenerator::Values* MLIRGenerator::versionedColumns(ArrayAccessExpr* access) {
+    if (!access->versioned) return nullptr;
+    auto found = versionedData.find(static_cast<Identifier*>(access->target.get())->name);
+    return found == versionedData.end() ? nullptr : &found->second;
 }
 
 // ===========================================================================

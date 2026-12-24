@@ -1,0 +1,21 @@
+// parallel for içinde paylaşılan stringleri okuma: her okuma stringin
+// başvuru sayacını artırıp azaltır; bütün çekirdekler aynı 8 stringe dokunur.
+// (Stringler çalışırken üretilir: literallerin sayacı tutulmaz.) 4M x 5.
+func main() -> void {
+    list<string> adlar = [];
+    for j in 0 .. 8 { push(adlar, "ad" + str(j * 111)); }
+    int64 n = 4000000;
+    list<int64> r = [];
+    for i in 0 .. n { push(r, 0); }
+    float64 once = time();
+    for k in 0 .. 5 {
+        parallel for i in 0 .. n {
+            r[i] = len(adlar[i % 8]) + k;
+        }
+    }
+    float64 sure = time() - once;
+    print("paralel_string_ms", sure * 1000.0);
+    print("sagla", r[0], r[7], r[n - 1]);
+    free(adlar);
+    free(r);
+}

@@ -1,0 +1,22 @@
+// Liste üzerinde indirgeme (okuma döngüsü + sınır denetimi). Veri önbelleğe
+// sığar (100K eleman), 2000 kez: bellek değil derleyicinin ürettiği kod ölçülür.
+func topla(list<float64> l) -> float64 {
+    float64 t = 0.0;
+    for i in 0 .. len(l) {
+        t = t + l[i];
+    }
+    return t;
+}
+
+func main() -> void {
+    int64 n = 100000;
+    list<float64> l = [];
+    for i in 0 .. n { push(l, (i % 1000) * 0.001); }
+    float64 once = time();
+    float64 t = 0.0;
+    for k in 0 .. 2000 { t = t + topla(l); }
+    float64 sure = time() - once;
+    print("toplam_ms", sure * 1000.0);
+    print("sagla", t);
+    free(l);
+}

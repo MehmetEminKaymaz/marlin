@@ -1,0 +1,97 @@
+// @GPU fonksiyonlarda indirgemeler, yayınlama, dilim ve reshape; matmul'ün
+// üç GPU yolu (küçük sonuç: indirgeme; az döşeme: iç boyut parçalara bölünür;
+// olağan döşemeli çekirdek) CPU sonucuyla karşılaştırılır.
+// output: 1000000.0 2999997.0 500000.0 -999999.0
+// output: 3499998.0 3499998.0
+// output: -2.0 2904760 14 2.5
+// output: 5.0 9.0 13.0
+// output: 8.0 9.0
+// output: 11.0 12.0
+// output: 1.0 5.0
+// output: 3.0 4.0
+// output: 2.0 6.0
+// output: -1.5 1.5 -1.5
+// output: 1.5 -1.5 1.5
+// output: 8 1000000 4 0.0 0 -36.0 -36
+// output: 100 5000 70 0.0 0 -92.0 -92
+// output: 130 20000 129 0.0 0 -9.0 -9
+// output: 65 17 300 0.0 0 -1.0 -1
+// output: 3 0 5 0.0 0 0.0 0
+// output: 0 7 3 0.0 0 0.0 0
+// output: 4 6 0 0.0 0 0.0 0
+@GPU
+func sutunlar(matrix<float64> x) -> matrix<float64, 1> { return sum(x, 0); }
+@GPU
+func satirlar(matrix<float64> x) -> matrix<float64, 1> { return sum(x, 1); }
+@GPU
+func enkucuk(matrix<float64> x) -> float64 { return min(x); }
+@GPU
+func atama(matrix<float64> x) -> matrix<int64, 1> { return argmin(x, 1); }
+@GPU
+func enkucuk_satir(matrix<float64> x) -> int64 { return argmin(sum(x, 1)); }
+@GPU
+func ortalama(matrix<int> m) -> float64 { return mean(m); }
+@GPU
+func merkezle(matrix<float64> x) -> matrix<float64> { return x - mean(x, 0); }
+@GPU
+func dilim(matrix<float64> m) -> matrix<float64, 1> { return m[1, :] + m[:, 0][0:3]; }
+@GPU
+func blok(matrix<float64> m, int a) -> matrix<float64> { return m[a:, 1:3]; }
+@GPU
+func sekil(matrix<float64> m) -> matrix<float64> { return reshape(m, 3, 2); }
+@GPU
+func gmm(matrix<float64> a, matrix<float64> b) -> matrix<float64> { return matmul(a, b); }
+@GPU
+func gmmi(matrix<int64> a, matrix<int64> b) -> matrix<int64> { return matmul(a, b); }
+
+func dene(int r, int k, int c) -> void {
+    matrix<float64> a = zeros(r, k);
+    matrix<float64> b = zeros(k, c);
+    matrix<int64> ai = zeros(r, k);
+    matrix<int64> bi = zeros(k, c);
+    parallel for i in 0 .. r {
+        for j in 0 .. k {
+            a[i, j] = (i * 7 + j * 3) % 11 - 5;
+            ai[i, j] = (i * 7 + j * 3) % 11 - 5;
+        }
+    }
+    parallel for i in 0 .. k {
+        for j in 0 .. c {
+            b[i, j] = (i * 5 + j) % 13 - 6;
+            bi[i, j] = (i * 5 + j) % 13 - 6;
+        }
+    }
+    matrix<float64> g = gmm(a, b);
+    matrix<float64> h = matmul(a, b);
+    matrix<int64> gi = gmmi(ai, bi);
+    matrix<int64> hi = matmul(ai, bi);
+    print(r, k, c, sum((g - h) * (g - h)), sum((gi - hi) * (gi - hi)), sum(h), sum(hi));
+}
+
+func main() -> void {
+    int n = 1000000;
+    matrix<float64> x = zeros(n, 4);
+    parallel for i in 0 .. n {
+        x[i, 0] = 1.0;
+        x[i, 1] = i % 7;
+        x[i, 2] = 0.5;
+        x[i, 3] = -(i % 3);
+    }
+    print(sutunlar(x));
+    print(sum(satirlar(x)), sum(sum(x, 1)));
+    matrix<int> mi = [[1, 2], [3, 4]];
+    print(enkucuk(x), sum(atama(x)), enkucuk_satir(x), ortalama(mi));
+    matrix<float64> m = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0], [10.0, 11.0, 12.0]];
+    print(dilim(m));
+    print(blok(m, 2));
+    matrix<float64> k = [[1.0, 5.0, 3.0], [4.0, 2.0, 6.0]];
+    print(sekil(k));
+    print(merkezle(k));
+    dene(8, 1000000, 4);
+    dene(100, 5000, 70);
+    dene(130, 20000, 129);
+    dene(65, 17, 300);
+    dene(3, 0, 5);
+    dene(0, 7, 3);
+    dene(4, 6, 0);
+}

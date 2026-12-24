@@ -96,14 +96,21 @@ class Program : public ASTNode {
 
 class IntegerLiteral : public Expression {
 public:
+    // Yazılan sayının bitleri. Sayı int64'e sığmıyorsa (2^63 .. 2^64 - 1)
+    // `value` negatif görünür; gerçek değeri magnitude() verir.
     int64_t value;
+    // Sayı 2^64 - 1'den büyük: Sema hata verir (value anlamsızdır).
+    bool tooLarge = false;
     explicit IntegerLiteral(int64_t v) : value(v) {}
+    uint64_t magnitude() const { return static_cast<uint64_t>(value); }
+    bool exceedsInt64() const { return value < 0; }
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
 
 class FloatLiteral : public Expression {
 public:
     double value;
+    bool tooLarge = false; // sabit float64'e sığmıyor (1e400): Sema hata verir
     explicit FloatLiteral(double v) : value(v) {}
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
@@ -151,11 +158,34 @@ public:
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
 
+// m[a:b, j, :]: matrisin bir parçası (yeni bir matris). Her boyut için bir
+// öğe: aralık (a:b; a yazılmazsa 0, b yazılmazsa boyutun uzunluğu) ya da tek
+// indeks (o boyut sonuçta yer almaz).
+class SliceExpr : public Expression {
+public:
+    struct Item {
+        std::unique_ptr<Expression> start; // tek indekste indeksin kendisi
+        std::unique_ptr<Expression> end;
+        bool range = false;
+    };
+    std::unique_ptr<Expression> target;
+    std::vector<Item> items;
+    explicit SliceExpr(std::unique_ptr<Expression> t) : target(std::move(t)) {}
+    void accept(ASTVisitor& visitor) override { visitor.visit(this); }
+};
+
 class ArrayAccessExpr : public Expression {
 public:
     std::unique_ptr<Expression> target;
     // Dizi ve listede tek indeks (a[i]), matriste iki indeks (m[i, j]).
     std::vector<std::unique_ptr<Expression>> indices;
+    // Sema: l[i] biçiminde, sürümlenen bir döngünün (ForRangeStmt::versionedLists)
+    // listesine döngü değişkeniyle erişim. Döngünün hızlı sürümünde sınır
+    // denetimsiz, döngüden önce okunmuş veriden yapılır.
+    bool versioned = false;
+    // Sema: okunan string (ya da görev) değeri için sayaç artırılmaz; deyimde
+    // hiçbir eleman bırakılamaz (bkz. SemaRefcount.cpp).
+    bool borrowed = false;
     explicit ArrayAccessExpr(std::unique_ptr<Expression> t) : target(std::move(t)) {}
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
@@ -260,6 +290,18 @@ class AssignmentStmt : public Statement {
 public:
     std::unique_ptr<Expression> target;
     std::unique_ptr<Expression> value;
+    // Sema: s = s + a (+ b ...) — s yerel bir string değişkeni ve sağ tarafın
+    // geri kalanında geçmiyor: eklemeler s'nin kendi belleğinde yapılabilir
+    // (marlin_str_append; bkz. SemaRefcount.cpp).
+    bool appendInPlace = false;
+    // Sema: paralel döngüde birikim (bkz. SemaParallel.cpp, "Birikim"):
+    //   x = x + e,  x = x - e,  x = min(x, e),  x = max(x, e)
+    // x döngünün dışındaki bir sayı değişkeni ya da dizi/liste/matris elemanı
+    // (a[j] = a[j] + e). Yinelemelerin katkıları birleştirilir; `accumulateValue`
+    // e'dir (hedefin tipine getirilmiş; `value`nun içindedir).
+    enum class Accumulate { None, Add, Sub, Min, Max };
+    Accumulate accumulate = Accumulate::None;
+    Expression* accumulateValue = nullptr;
 
     AssignmentStmt(std::unique_ptr<Expression> t, std::unique_ptr<Expression> v)
         : target(std::move(t)), value(std::move(v)) {}
@@ -300,6 +342,10 @@ public:
     // içeren) fonksiyon: coroutine olarak üretilir (async.func). Sema
     // doldurur; bkz. Sema.h, "Görevler".
     bool isAsync = false;
+    // Gövdedeki string sayaç işlemleri atomik mi? Program görev başlatmıyorsa
+    // ve fonksiyon hiçbir paralel döngüden ulaşılmıyorsa hayır (Sema doldurur;
+    // bkz. SemaRefcount.cpp, "3. ATOMİK OLMAYAN SAYAÇ").
+    bool atomicRefcount = true;
     // @GPU fonksiyonun parametre ya da dönüş tipinde matris var: CPU'dan
     // çağrılırken veriler GPU'ya (ve sonuç geri) kopyalanmalıdır.
     bool hasMatrixSignature() const {
@@ -336,6 +382,7 @@ public:
     // Gövde ya tek bir ifadedir ( | expr ) ya da bir bloktur; biri doludur.
     std::unique_ptr<Expression> exprBody;
     std::unique_ptr<BlockStmt> blockBody;
+    bool atomicRefcount = true; // bkz. FunctionDecl::atomicRefcount
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
 
@@ -382,6 +429,11 @@ public:
     std::unique_ptr<Expression> end;
     std::unique_ptr<Expression> step;
     SemType iterType; // Sema doldurur
+    // Sema: döngü iki sürüm olarak üretilir (bkz. SemaVersion.cpp). Her liste
+    // değişkeni için gövdedeki erişimlerinden birinin hedefi; kod üretimi
+    // listenin hücrelerini döngüden önce bunun üzerinden okur. Boşsa döngü
+    // tek sürümdür.
+    std::vector<class Identifier*> versionedLists;
     void accept(ASTVisitor& visitor) override { visitor.visit(this); }
 };
 

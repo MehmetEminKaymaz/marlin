@@ -1,0 +1,64 @@
+// Döngü sınırı matrisin boyutu olan erişimlerde indeks denetimi kaldırılır
+// (bkz. LLVMBackend/BoundsCheckElim.h); sonuçlar değişmemeli.
+// output: 30.0
+// output: 3
+// output: 1 0 0
+// output: 9
+// output: 7.0
+// output: 0
+func uzaklik(matrix<float64> x, matrix<float64> c) -> matrix<int, 1> {
+    int n = rows(x);
+    int d = cols(x);
+    int k = rows(c);
+    matrix<int, 1> a = zeros(n);
+    parallel for i in 0 .. n {
+        float64 enIyi = 1e300;
+        int secilen = 0;
+        for j in 0 .. k {
+            float64 u = 0.0;
+            for t in 0 .. d {
+                float64 f = x[i, t] - c[j, t];
+                u = u + f * f;
+            }
+            if u < enIyi { enIyi = u; secilen = j; }
+        }
+        a[i] = secilen;
+    }
+    return a;
+}
+func main() -> void {
+    matrix<float64> m = [[1.0, 2.0], [3.0, 4.0]];
+    float64 kare = 0.0;
+    for i in 0 .. rows(m) {
+        for j in 0 .. cols(m) { kare = kare + m[i, j] * m[i, j]; }
+    }
+    print(kare);
+
+    // zeros(n) ile ayrılan matrisin boyutu n'dir.
+    int n = 3;
+    matrix<int, 1> v = zeros(n);
+    for i in 0 .. n { v[i] = 1; }
+    print(sum(v));
+
+    matrix<float64> x = [[0.0, 0.0], [5.0, 5.0], [6.0, 5.0]];
+    matrix<float64> c = [[5.0, 5.0], [0.0, 0.0]];
+    matrix<int, 1> a = uzaklik(x, c);
+    print(a[0], a[1], a[2]);
+
+    // Adımlı ve sıfırdan büyük başlangıçlı döngü.
+    matrix<int, 1> w = zeros(10);
+    int toplam = 0;
+    for i in 1 .. 10 step 4 { w[i] = i; toplam = toplam + w[i]; }
+    print(toplam - 6);
+
+    // Paralel döngüde birikim.
+    matrix<float64> y = [[1.0, 2.0, 4.0]];
+    float64 s = 0.0;
+    parallel for j in 0 .. cols(y) { s = s + y[0, j]; }
+    print(s);
+
+    // Boş matriste döngü hiç dönmez.
+    matrix<int, 1> bos = zeros(0);
+    for i in 0 .. shape(bos, 0) { bos[i] = 1; }
+    print(sum(bos));
+}

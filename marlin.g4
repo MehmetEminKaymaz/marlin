@@ -147,6 +147,7 @@ forStatement
 // -a[0] ifadesi (-a)[0], !f(x) ifadesi (!f)(x) olarak ayrışır.
 expression
     : expression '[' exprList ']'                                   #ArrayAccessExpr   // dizi[i], matris[i, j]
+    | expression '[' sliceList ']'                                  #SliceExpr         // m[1:3, :], m[:, j]
     | expression '(' exprList? ')'                                  #FunctionCallExpr
     | expression '.' IDENTIFIER                                     #MemberAccessExpr  // f().x  (p.x: qualifiedName)
     | 'marl' expression                                             #MarlExpr          // marl f(x): yeni görev
@@ -170,6 +171,20 @@ expression
 
 exprList
     : expression (',' expression)*
+    ;
+
+// Dilim: en az bir öğe aralıktır (a:b, :b, a:, :); diğerleri tek indeks.
+sliceList
+    : (expression ',')* sliceRange (',' sliceItem)*
+    ;
+
+sliceItem
+    : sliceRange
+    | expression
+    ;
+
+sliceRange
+    : (start=expression)? ':' (end=expression)?
     ;
 
 lambdaExpr
@@ -199,7 +214,7 @@ baseType
 
 // Lexer Rules
 IDENTIFIER: [a-zA-Z_][a-zA-Z_0-9]*;
-NUMBER: [0-9]+ ('.' [0-9]+)?;
+NUMBER: [0-9]+ ('.' [0-9]+)? ([eE] [+-]? [0-9]+)?;   // 1.5e-3, 2E10: üslü yazım her zaman float64
 STRING: '"' (~["\\] | '\\' .)* '"';
 CHAR: '\'' (~['\\] | '\\' .) '\'';
 

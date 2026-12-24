@@ -1,0 +1,53 @@
+// output: 2000000 2200000 3
+// output: 8 9
+// output: 3 3
+// leaks: 0
+// Atomik olmayan sayaç (bkz. AST/SemaRefcount.cpp, "3. ATOMİK OLMAYAN SAYAÇ"):
+// paralel döngüden çağrılan fonksiyon (ve sıralı koddan da çağrılan
+// `ikisi`) bütün çekirdeklerden aynı 8 stringin sayacını değiştirir; orada
+// sayaç atomik kalmalı. Bozulursa stringler erken bırakılır ya da sızar
+// (leaks denetimi). Döngüden sonra aynı stringler sıralı kodda atomik
+// olmayan işlemlerle kullanılır.
+
+func paralelden(string s) -> int64 {
+    return len(s);
+}
+
+func ikisi(string s) -> int64 {
+    string t = s;
+    return len(t) + 1;
+}
+
+func siradan(string s) -> int64 {
+    return len(s) - 1;
+}
+
+func main() -> void {
+    list<string> adlar = [];
+    for j in 0 .. 8 { push(adlar, "ad" + str(j * 3)); }
+    int64 n = 200000;
+    list<int64> r = [];
+    for i in 0 .. n { push(r, 0); }
+    for tur in 0 .. 3 {
+        parallel for i in 0 .. n {
+            // Çağrı var: okumalar ödünç değil, sayaç her yinelemede değişir.
+            r[i] = paralelden(adlar[i % 8]) + ikisi(adlar[(i + 3) % 8]) + tur;
+        }
+    }
+    int64 toplam = 0;
+    int64 toplam2 = 0;
+    for i in 0 .. n {
+        toplam = toplam + r[i];
+        toplam2 = toplam2 + r[i] + 1;
+    }
+    print(toplam, toplam2, len(adlar[1]));
+    // Sıralı kod: aynı stringler.
+    string ilk = adlar[0];
+    list<string> kopya = [];
+    for j in 0 .. 8 { push(kopya, adlar[j]); }
+    print(len(kopya), siradan(ilk) + ikisi(kopya[7]) + 2);
+    print(len(ilk), len(kopya[2]));
+    free(adlar);
+    free(kopya);
+    free(r);
+}

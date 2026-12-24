@@ -57,6 +57,8 @@ Value MLIRBuiltinManager::buildMath(Builtin builtin, llvm::ArrayRef<Value> args,
         case Builtin::Zeros: case Builtin::Ones: case Builtin::Fill:
         case Builtin::Shape: case Builtin::Rows: case Builtin::Cols:
         case Builtin::Matmul: case Builtin::Transpose: case Builtin::Sum:
+        case Builtin::ArgMin: case Builtin::ArgMax: case Builtin::Mean:
+        case Builtin::Reshape: case Builtin::ToMatrix: case Builtin::ToList:
             break;
     }
     return nullptr;

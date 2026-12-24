@@ -18,15 +18,29 @@ namespace marlin {
 class NativeCodegen {
     std::unique_ptr<llvm::TargetMachine> targetMachine;
     unsigned optLevel;
+    // Döngülü fonksiyonların x86-64-v3 kopyası üretilip çalışırken seçilir
+    // (bkz. CpuDispatch.h).
+    bool cpuDispatch;
 
-    NativeCodegen(std::unique_ptr<llvm::TargetMachine> tm, unsigned level)
-        : targetMachine(std::move(tm)), optLevel(level) {}
+    NativeCodegen(std::unique_ptr<llvm::TargetMachine> tm, unsigned level, bool dispatch)
+        : targetMachine(std::move(tm)), optLevel(level), cpuDispatch(dispatch) {}
 
 public:
-    /// optLevel: 0..3 (-O0 .. -O3). Başarısızsa nullptr döner, `error` dolar.
-    static std::unique_ptr<NativeCodegen> create(unsigned optLevel, std::string& error);
+    /// optLevel: 0..3 (-O0 .. -O3).
+    /// cpu: programın çalışacağı işlemci (--cpu). Boşsa taşınabilir varsayılan
+    /// (defaultCpu); "native" derleyicinin çalıştığı makinenin işlemcisi ve
+    /// özellikleri; ya da LLVM'in tanıdığı bir ad (x86-64-v3, znver4, apple-m2
+    /// ...). Başarısızsa nullptr döner, `error` dolar.
+    static std::unique_ptr<NativeCodegen> create(unsigned optLevel, const std::string& cpu,
+                                                 std::string& error);
 
-    /// Modüle hedef üçlüsünü ve veri yerleşimini yazar. Diğer adımlardan önce çağrılmalı.
+    /// --cpu verilmediğinde kullanılan işlemci: o platformun her makinesinde
+    /// çalışan en yeni kuşak (x86-64: generic, Apple silicon: apple-m1).
+    static std::string defaultCpu();
+
+    /// Modüle hedef üçlüsünü ve veri yerleşimini, fonksiyonlara hedef
+    /// işlemciyi yazar; varsayılan hedefte döngülü fonksiyonları işlemciye
+    /// göre seçilen iki sürüme ayırır. Diğer adımlardan önce çağrılmalı.
     void configure(llvm::Module& module);
 
     /// LLVM'in standart hattını çalıştırır. -O0'da optimizasyon yapılmaz,

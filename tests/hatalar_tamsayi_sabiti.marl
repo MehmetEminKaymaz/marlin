@@ -1,0 +1,12 @@
+// Sığmayan tamsayı sabitleri derleyiciyi çökertmez, hata verir.
+// error: sayi cok buyuk: tamsayi sabiti en fazla 18446744073709551615 (uint64) olabilir
+// error: sabit deger int64 tipine sigmiyor
+// error: sabit deger uint8 tipine sigmiyor
+// error: sabit deger int8 tipine sigmiyor
+func main() -> void {
+    uint64 a = 18446744073709551616;
+    int64 b = 9223372036854775808;
+    uint8 c = 256;
+    int8 d = -129;
+    print(a, b, c, d);
+}

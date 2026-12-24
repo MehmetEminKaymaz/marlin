@@ -21,7 +21,7 @@ void MLIRGenerator::visit(IntegerLiteral* node) {
     mlir::Type type = typeManager.convert(node->type);
     if (auto floatType = mlir::dyn_cast<mlir::FloatType>(type))
         lastValue = arithManager.buildFloatConstant(
-            static_cast<double>(node->value), floatType, locOf(node));
+            static_cast<double>(node->magnitude()), floatType, locOf(node));
     else
         lastValue = arithManager.buildIntConstant(node->value, type, locOf(node));
 }
@@ -149,6 +149,31 @@ void MLIRGenerator::visit(ListLiteral* node) {
     if (holdsStrings(node->type)) temporaries.push_back({memref, node->type});
     lastValue = memref;
 }
+// m[a:b, j, :] (bkz. MLIRMatrixManager::slice)
+void MLIRGenerator::visit(SliceExpr* node) {
+    auto loc = locOf(node);
+    mlir::Value tensor = emitExpr(node->target.get());
+    llvm::SmallVector<mlir::Value, 4> starts, ends;
+    llvm::SmallVector<bool, 4> ranges;
+    for (size_t d = 0; d < node->items.size(); ++d) {
+        auto& item = node->items[d];
+        mlir::Value start = item.start ? toIndex(emitExpr(item.start.get()), item.start->type, loc)
+                                       : ctx.builder.create<mlir::arith::ConstantIndexOp>(loc, 0).getResult();
+        mlir::Value end;
+        if (!item.range)
+            end = ctx.builder.create<mlir::arith::AddIOp>(
+                loc, start, ctx.builder.create<mlir::arith::ConstantIndexOp>(loc, 1));
+        else if (item.end)
+            end = toIndex(emitExpr(item.end.get()), item.end->type, loc);
+        else
+            end = matrixManager.dim(tensor, static_cast<unsigned>(d), loc);
+        starts.push_back(start);
+        ends.push_back(end);
+        ranges.push_back(item.range);
+    }
+    setMatrixResult(matrixManager.slice(tensor, starts, ends, ranges, node->line, loc));
+}
+
 void MLIRGenerator::visit(ArrayAccessExpr* node) {
     auto loc = locOf(node);
 
@@ -198,8 +223,9 @@ void MLIRGenerator::visit(ArrayAccessExpr* node) {
     mlir::Value memref = emitExpr(node->target.get());
     mlir::Value index  = toIndex(emitExpr(node->indices[0].get()), node->indices[0]->type, loc);
     lastValue = ctx.builder.create<mlir::memref::LoadOp>(loc, memref, mlir::ValueRange(index));
-    // Okunan string bu deyimin başvurusu olur (bkz. MLIRGeneratorString.cpp).
-    if (node->type.isString()) {
+    // Okunan string bu deyimin başvurusu olur (bkz. MLIRGeneratorString.cpp);
+    // deyimde eleman bırakılamıyorsa ödünç alınır (bkz. AST/SemaRefcount.cpp).
+    if (node->type.isString() && !node->borrowed) {
         retainString(lastValue, loc);
         stringResult(lastValue);
     }
@@ -421,8 +447,16 @@ void MLIRGenerator::emitBuiltinCall(FunctionCallExpr* node) {
         case Builtin::Zeros: case Builtin::Ones: case Builtin::Fill:
         case Builtin::Shape: case Builtin::Rows: case Builtin::Cols:
         case Builtin::Matmul: case Builtin::Transpose: case Builtin::Sum:
+        case Builtin::ArgMin: case Builtin::ArgMax: case Builtin::Mean:
+        case Builtin::Reshape: case Builtin::ToMatrix: case Builtin::ToList:
             emitMatrixBuiltin(node);
             return;
+        case Builtin::Min: case Builtin::Max:
+            if (node->arguments[0]->type.isMatrix()) {
+                emitMatrixBuiltin(node);
+                return;
+            }
+            break;
         case Builtin::Await:
             emitAwait(node);
             return;
@@ -574,6 +608,12 @@ void MLIRGenerator::visit(BinaryExpr* node) {
 
     mlir::Value right = emitExpr(node->right.get());
     if (node->left->type.isString()) {
+        // a + b + c: `a + b` bu deyimin geçicisidir, başkası tutmaz; c onun
+        // belleğine eklenir (başvurusu eklemeye devredilir).
+        if (node->op == BinaryExpr::Add && takeTemporary(left)) {
+            lastValue = stringResult(appendString(left, right, loc));
+            return;
+        }
         lastValue = builtinManager.buildStringBinary(node->op, left, right, loc);
         if (node->op == BinaryExpr::Add) stringResult(lastValue);
         return;
@@ -611,6 +651,12 @@ void MLIRGenerator::visit(LambdaExpr* node) {
 
     const bool savedMain = emittingMain;
     emittingMain = false; // lambda main'in içinde yazılmış olsa da main değildir
+    // Lambda ayrı bir fonksiyondur: dıştaki döngünün önceden okunmuş verileri
+    // onun içinde geçersizdir.
+    std::unordered_map<std::string, Values> savedVersioned = std::move(versionedData);
+    versionedData.clear();
+    const bool savedAtomic = atomicRefcount;
+    atomicRefcount = node->atomicRefcount;
     emitFunctionBody(lambdaOp, node->type, node->params, loc, [&] {
         if (node->blockBody) {
             node->blockBody->accept(*this);
@@ -625,6 +671,8 @@ void MLIRGenerator::visit(LambdaExpr* node) {
         ctx.builder.create<mlir::func::ReturnOp>(loc, mlir::ValueRange());
     });
     emittingMain = savedMain;
+    versionedData = std::move(savedVersioned);
+    atomicRefcount = savedAtomic;
 
     lastValue = functionAddress(lambdaName, node->type, loc);
 }

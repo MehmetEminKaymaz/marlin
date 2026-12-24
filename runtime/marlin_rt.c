@@ -14,6 +14,7 @@
 #include "platform.h"
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +28,7 @@
 // temizlik kodlarını çağırır; paralel döngülerin iş parçacığı havuzu orada
 // bütün iş parçacıklarının bitmesini bekler ve hata yapan iş parçacığı hiç
 // bitmeyeceği için program kilitlenebilir.
-static void fail(void) {
+_Noreturn static void fail(void) {
     fflush(stdout);
     fflush(stderr);
     mr_exit_now(1);
@@ -41,14 +42,14 @@ static void begin_panic(void) {
     fflush(stdout);
 }
 
-void marlin_panic_index(int64_t index, int64_t length, int32_t line) {
+_Noreturn void marlin_panic_index(int64_t index, int64_t length, int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): liste indeksi sinir disinda (indeks %lld, uzunluk %lld)\n",
             (int)line, (long long)index, (long long)length);
     fail();
 }
 
-void marlin_panic_pop(int32_t line) {
+_Noreturn void marlin_panic_pop(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): bos listeden pop yapilamaz\n", (int)line);
     fail();
@@ -74,7 +75,7 @@ static void report_print(int slot, const char* separator) {
 }
 
 // slot 0: indeksler, slot 1: boyut uzunlukları
-void marlin_panic_matrix_index(int32_t line) {
+_Noreturn void marlin_panic_matrix_index(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): matris indeksi sinir disinda (indeks [", (int)line);
     report_print(0, ", ");
@@ -85,7 +86,7 @@ void marlin_panic_matrix_index(int32_t line) {
 }
 
 // slot 0 ve 1: iki matrisin şekilleri
-void marlin_panic_shape(int32_t line) {
+_Noreturn void marlin_panic_shape(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): matris boyutlari uyusmuyor (", (int)line);
     report_print(0, "x");
@@ -95,7 +96,30 @@ void marlin_panic_shape(int32_t line) {
     fail();
 }
 
-void marlin_panic_matmul(int32_t line) {
+// slot 0: her boyutun [başlangıç, bitiş) çifti, slot 1: boyut uzunlukları
+_Noreturn void marlin_panic_slice(int32_t line) {
+    begin_panic();
+    fprintf(stderr, "calisma zamani hatasi (satir %d): dilim sinir disinda ([", (int)line);
+    for (int i = 0; i + 1 < report_count[0]; i += 2)
+        fprintf(stderr, "%s%lld:%lld", i ? ", " : "", report_values[0][i], report_values[0][i + 1]);
+    fputs("], boyut ", stderr);
+    report_print(1, "x");
+    fputs(")\n", stderr);
+    fail();
+}
+
+// slot 0: eski şekil, slot 1: istenen şekil
+_Noreturn void marlin_panic_reshape(int32_t line) {
+    begin_panic();
+    fprintf(stderr, "calisma zamani hatasi (satir %d): reshape eleman sayisini degistiremez (", (int)line);
+    report_print(0, "x");
+    fputs(" -> ", stderr);
+    report_print(1, "x");
+    fputs(")\n", stderr);
+    fail();
+}
+
+_Noreturn void marlin_panic_matmul(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): matmul icin boyutlar uygun degil (", (int)line);
     report_print(0, "x");
@@ -204,9 +228,22 @@ void marlin_print_f32(float value) {
 //     sayacı 1 olan YENİ bir string döndürür; o başvuru çağıranındır.
 //   * Fonksiyonlar argümanlarını ödünç alır: sayacı değiştirmez, saklamaz.
 //   * Sayaç atomiktir: paralel döngünün yinelemeleri aynı stringi tutabilir.
+//     Başka bir iş parçacığıyla aynı anda çalışamayan kod (görev başlatmayan
+//     programlarda paralel döngü dışı) atomik olmayan _local sürümleri
+//     kullanır (bkz. AST/SemaRefcount.cpp).
 //
 // 0 adresi boş string sayılır: başlangıç değeri verilmemiş değişkenler ve
 // sıfırlanmış dizi elemanları böyledir.
+//
+// KAPASİTE — yerinde ekleme
+//
+// Çalışırken ayrılan her stringin bloğundan hemen önce (adresin 8 bayt
+// gerisinde) kapasitesi durur: veri için ayrılmış bayt sayısı (sondaki \0
+// hariç; uzunluktan büyük ya da ona eşit). marlin_str_append, stringi
+// başka tutan yoksa (sayaç 1) eklenen baytları sonuna yazar; yer yetmezse
+// kapasite iki katına büyür (döngüde biriktirmek toplamda doğrusal iş olur).
+// Değişmezlik bozulmaz: stringi gören tek yer onu değiştirendir. Literallerin
+// kapasitesi yoktur; sayaçları sayılmadığı için onlara hiç eklenmez.
 
 typedef struct {
     int64_t refs;
@@ -216,6 +253,13 @@ typedef struct {
 
 #define STRING_LITERAL (-1)
 
+// Derleyici bu yapının alanlarına bayt uzaklığıyla erişir: literaller
+// (MLIRGeneratorExpr.cpp) ve sık çağrılan string fonksiyonlarının LLVM IR
+// karşılıkları (LLVMBackend/RuntimeInline.cpp). Değişirse onlar da değişmeli.
+_Static_assert(offsetof(MarlinString, refs) == 0, "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(offsetof(MarlinString, length) == 8, "RuntimeInline.cpp ile uyumlu olmali");
+_Static_assert(offsetof(MarlinString, data) == 16, "RuntimeInline.cpp ile uyumlu olmali");
+
 static const MarlinString* str_of(int64_t handle) { return (const MarlinString*)(intptr_t)handle; }
 static int64_t str_length(int64_t handle) { return handle ? str_of(handle)->length : 0; }
 static const char* str_data(int64_t handle) { return handle ? str_of(handle)->data : ""; }
@@ -223,12 +267,31 @@ static const char* str_data(int64_t handle) { return handle ? str_of(handle)->da
 // Yaşayan (henüz bırakılmamış) string sayısı. MARLIN_STRING_CHECK ortam
 // değişkeni tanımlıysa program biterken sıfır olup olmadığı bildirilir
 // (testler sızıntıyı böyle yakalar; bkz. tests/run.sh).
+//
+// Sayaç yalnızca denetim açıkken tutulur: her ayırma ve bırakmada bütün iş
+// parçacıklarının paylaştığı tek bir değişkeni atomik olarak değiştirmek,
+// paralel çalışan string kodunda çekirdekleri aynı önbellek satırı için
+// yarıştırır.
 static int64_t live_strings = 0;
 
+// MARLIN_STRING_CHECK tanımlı mı? (-1: henüz bakılmadı.) İlk string
+// ayrılırken bir kez okunur; aynı anda iki iş parçacığı okursa ikisi de aynı
+// sonucu yazar.
+static int string_check = -1;
+
+static int string_check_enabled(void) {
+    int enabled = __atomic_load_n(&string_check, __ATOMIC_RELAXED);
+    if (enabled < 0) {
+        char* value = mr_getenv("MARLIN_STRING_CHECK");
+        enabled = value != NULL;
+        free(value);
+        __atomic_store_n(&string_check, enabled, __ATOMIC_RELAXED);
+    }
+    return enabled;
+}
+
 static void report_live_strings(void) {
-    char* check = mr_getenv("MARLIN_STRING_CHECK");
-    if (!check) return;
-    free(check);
+    if (!string_check_enabled()) return;
     const int64_t live = __atomic_load_n(&live_strings, __ATOMIC_RELAXED);
     if (live != 0) fprintf(stderr, "string denetimi: %lld string birakilmadi\n", (long long)live);
 }
@@ -246,16 +309,35 @@ void marlin_rt_exit(int32_t code) {
     mr_exit_now(code);
 }
 
+// Kapasite alanı: bloğun önündeki 8 bayt.
+#define STRING_PREFIX ((size_t)sizeof(int64_t))
+
+static int64_t* capacity_of(MarlinString* s) { return (int64_t*)(void*)((char*)s - STRING_PREFIX); }
+
+// En az `capacity` baytlık veri için ayrılacak toplam boyut. malloc zaten 16
+// baytın katlarıyla ayırır; artan kısım da kapasiteye katılır.
+static size_t string_block_size(int64_t* capacity) {
+    const size_t fixed = STRING_PREFIX + sizeof(MarlinString) + 1;
+    const size_t total = (fixed + (size_t)*capacity + 15) & ~(size_t)15;
+    *capacity = (int64_t)(total - fixed);
+    return total;
+}
+
+static _Noreturn void string_out_of_memory(void) {
+    begin_panic();
+    fputs("calisma zamani hatasi: string icin bellek ayrilamadi\n", stderr);
+    fail();
+}
+
 // `length` baytlık yeni bir string ayırır; içeriğini çağıran doldurur.
 static MarlinString* str_alloc(int64_t length) {
-    MarlinString* s = malloc(sizeof(MarlinString) + (size_t)length + 1);
-    if (!s) {
-        begin_panic();
-        fputs("calisma zamani hatasi: string icin bellek ayrilamadi\n", stderr);
-        fail();
-    }
+    int64_t capacity = length;
+    char* block = malloc(string_block_size(&capacity));
+    if (!block) string_out_of_memory();
+    MarlinString* s = (MarlinString*)(void*)(block + STRING_PREFIX);
+    *capacity_of(s) = capacity;
     s->refs = 1;
-    __atomic_add_fetch(&live_strings, 1, __ATOMIC_RELAXED);
+    if (string_check_enabled()) __atomic_add_fetch(&live_strings, 1, __ATOMIC_RELAXED);
     s->length = length;
     s->data[length] = '\0';
     return s;
@@ -279,12 +361,32 @@ void marlin_str_retain(int64_t s) {
     __atomic_add_fetch(&((MarlinString*)(intptr_t)s)->refs, 1, __ATOMIC_RELAXED);
 }
 
+// Sayacı sıfıra inmiş stringin belleği. (Derleyicinin ürettiği
+// marlin_str_release karşılığı da bunu çağırır; bkz. RuntimeInline.cpp.)
+void marlin_str_free(int64_t s) {
+    if (string_check_enabled()) __atomic_sub_fetch(&live_strings, 1, __ATOMIC_RELAXED);
+    free(capacity_of((MarlinString*)(intptr_t)s));
+}
+
 // Stringi tutan yerlerden biri onu bıraktı; kimse kalmadıysa bellek geri verilir.
 void marlin_str_release(int64_t s) {
     if (!s || str_of(s)->refs == STRING_LITERAL) return;
     if (__atomic_sub_fetch(&((MarlinString*)(intptr_t)s)->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
-    __atomic_sub_fetch(&live_strings, 1, __ATOMIC_RELAXED);
-    free((void*)(intptr_t)s);
+    marlin_str_free(s);
+}
+
+// Aynıları, atomik olmayan işlemlerle: başka bir iş parçacığıyla aynı anda
+// çalışamayan derlenmiş kod bunları çağırır (bkz. AST/SemaRefcount.cpp; derleyici
+// normalde IR karşılıklarını kullanır, LLVMBackend/RuntimeInline.cpp).
+void marlin_str_retain_local(int64_t s) {
+    if (!s || str_of(s)->refs == STRING_LITERAL) return;
+    ++((MarlinString*)(intptr_t)s)->refs;
+}
+
+void marlin_str_release_local(int64_t s) {
+    if (!s || str_of(s)->refs == STRING_LITERAL) return;
+    if (--((MarlinString*)(intptr_t)s)->refs != 0) return;
+    marlin_str_free(s);
 }
 
 // a + b
@@ -294,6 +396,36 @@ int64_t marlin_str_concat(int64_t a, int64_t b) {
     memcpy(s->data, str_data(a), (size_t)la);
     memcpy(s->data + la, str_data(b), (size_t)lb);
     return (int64_t)(intptr_t)s;
+}
+
+// a + b; a'nın başvurusu bu fonksiyona devredilir, sonucun başvurusu
+// çağıranındır. a'yı başka tutan yoksa b onun sonuna eklenir (bkz. KAPASİTE);
+// tutan varsa (ya da a literalse) yeni bir string üretilir, a bırakılır.
+// Derleyici `a + b + c` içindeki `a + b` (deyimin geçicisi) ve `s = s + x`
+// (s yerel değişken) için kullanır (bkz. MLIRGeneratorString.cpp).
+int64_t marlin_str_append(int64_t a, int64_t b) {
+    const int64_t lb = str_length(b);
+    if (lb == 0) return a;
+    // (b == a: a'nın belleği taşınabilir, b'nin baytları ondan okunuyor.)
+    if (a && a != b && __atomic_load_n(&str_of(a)->refs, __ATOMIC_ACQUIRE) == 1) {
+        MarlinString* s = (MarlinString*)(intptr_t)a;
+        const int64_t la = s->length;
+        if (la + lb > *capacity_of(s)) {
+            int64_t capacity = *capacity_of(s) * 2;
+            if (capacity < la + lb) capacity = la + lb;
+            char* block = realloc(capacity_of(s), string_block_size(&capacity));
+            if (!block) string_out_of_memory();
+            s = (MarlinString*)(void*)(block + STRING_PREFIX);
+            *capacity_of(s) = capacity;
+        }
+        memcpy(s->data + la, str_data(b), (size_t)lb);
+        s->length = la + lb;
+        s->data[la + lb] = '\0';
+        return (int64_t)(intptr_t)s;
+    }
+    const int64_t result = marlin_str_concat(a, b);
+    marlin_str_release(a);
+    return result;
 }
 
 // Sözlük sırası (bayt bayt): negatif a < b, sıfır eşit, pozitif a > b.
@@ -315,18 +447,27 @@ int32_t marlin_str_at(int64_t s, int64_t index, int32_t line) {
     return (unsigned char)str_data(s)[index];
 }
 
-// str(x): değerin print ile yazılan hali
-int64_t marlin_str_from_i64(int64_t value) {
-    char buffer[32];
-    snprintf(buffer, sizeof buffer, "%lld", (long long)value);
-    return str_from_text(buffer);
+// str(x): değerin print ile yazılan hali. Tamsayılar elle yazılır:
+// snprintf her çağrıda biçim metnini çözümler ve yerel ayarlara bakar; kısa
+// bir sayı için asıl işten birkaç kat uzun sürer.
+static int64_t str_from_digits(uint64_t magnitude, int negative) {
+    char buffer[24];
+    char* const end = buffer + sizeof buffer;
+    char* p = end;
+    do {
+        *--p = (char)('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (negative) *--p = '-';
+    return str_from_bytes(p, (int64_t)(end - p));
 }
 
-int64_t marlin_str_from_u64(uint64_t value) {
-    char buffer[32];
-    snprintf(buffer, sizeof buffer, "%llu", (unsigned long long)value);
-    return str_from_text(buffer);
+int64_t marlin_str_from_i64(int64_t value) {
+    // (0 - x işaretsiz hesaplanır: en küçük int64'ün mutlak değeri de doğru çıkar.)
+    return value < 0 ? str_from_digits(0 - (uint64_t)value, 1) : str_from_digits((uint64_t)value, 0);
 }
+
+int64_t marlin_str_from_u64(uint64_t value) { return str_from_digits(value, 0); }
 
 int64_t marlin_str_from_f64(double value) {
     char buffer[FLOAT_TEXT_MAX];
@@ -388,14 +529,14 @@ int32_t marlin_str_to_bool(int64_t s, int32_t line) {
     return 0;
 }
 
-void marlin_panic_no_column(int64_t name, int32_t line) {
+_Noreturn void marlin_panic_no_column(int64_t name, int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): sorgu sonucunda '%s' adinda bir sutun yok\n",
             (int)line, str_data(name));
     fail();
 }
 
-void marlin_panic_no_row(int32_t line) {
+_Noreturn void marlin_panic_no_row(int32_t line) {
     begin_panic();
     fprintf(stderr, "calisma zamani hatasi (satir %d): sorgu sonucu bos; tek satir okunamadi "
                     "(birden cok satir icin: list<...> l = scan(...))\n", (int)line);
@@ -417,7 +558,7 @@ char* marlin_rt_str_alloc(int64_t length, int64_t* string) {
     return s->data;
 }
 
-void marlin_rt_panic(const char* format, ...) {
+_Noreturn void marlin_rt_panic(const char* format, ...) {
     begin_panic();
     fputs("calisma zamani hatasi: ", stderr);
     va_list args;

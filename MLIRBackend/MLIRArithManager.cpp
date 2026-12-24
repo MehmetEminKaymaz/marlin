@@ -41,7 +41,11 @@ Value MLIRArithManager::buildBinary(BinaryExpr::Op op, Value left, Value right,
         case BinaryExpr::Eq:
             return compare(arith::CmpFPredicate::OEQ, arith::CmpIPredicate::eq, arith::CmpIPredicate::eq);
         case BinaryExpr::Neq:
-            return compare(arith::CmpFPredicate::ONE, arith::CmpIPredicate::ne, arith::CmpIPredicate::ne);
+            // IEEE 754: NaN hiçbir şeye eşit değildir, yani `!=` NaN'de true
+            // verir (UNE: "sırasız ya da eşit değil"). Diğer karşılaştırmalar
+            // NaN'de false verir (sıralı: OEQ, OLT ...). `a != b` her zaman
+            // `!(a == b)` ile aynıdır.
+            return compare(arith::CmpFPredicate::UNE, arith::CmpIPredicate::ne, arith::CmpIPredicate::ne);
         case BinaryExpr::Lt:
             return compare(arith::CmpFPredicate::OLT, arith::CmpIPredicate::slt, arith::CmpIPredicate::ult);
         case BinaryExpr::Lte:

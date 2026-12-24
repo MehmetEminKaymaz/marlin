@@ -1,0 +1,23 @@
+// parallel for: her elemanda biraz hesap, 10M eleman x 20, bütün çekirdekler.
+func adim(list<float64> x, list<float64> y) -> void {
+    parallel for i in 0 .. len(y) {
+        y[i] = sqrt(x[i]) * 1.5 + y[i] * 0.5;
+    }
+}
+
+func main() -> void {
+    int64 n = 10000000;
+    list<float64> x = [];
+    list<float64> y = [];
+    for i in 0 .. n {
+        push(x, (i % 1000) * 1.0);
+        push(y, 0.0);
+    }
+    float64 once = time();
+    for k in 0 .. 20 { adim(x, y); }
+    float64 sure = time() - once;
+    print("paralel_ms", sure * 1000.0);
+    print("sagla", y[999], y[n - 2]);
+    free(x);
+    free(y);
+}

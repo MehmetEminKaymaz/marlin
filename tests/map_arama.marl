@@ -1,0 +1,80 @@
+// output: false true 1
+// output: true false
+// output: false true 7
+// output: 3 3
+// output: false true true
+// output: 2 1 2
+// output: 1000 500 1
+// leaks: 0
+// Map araması LLVM'e "yalnızca okur" diye bildirilir; arada tablo
+// değişmediyse aynı aramalar birleşir (bkz. LLVMBackend/RuntimeInline.cpp,
+// markReadOnly). Arada ekleme, silme ya da tabloyu değiştirebilen bir
+// fonksiyon çağrısı varsa aramalar yeniden yapılmalı.
+
+func ekle(map<int64, int64> m, int64 k) -> void {
+    m[k] = 7;
+}
+
+func main() -> void {
+    // Hiç kullanılmamış tablo; arama, ekleme, yine arama.
+    map<int64, int64> m = [];
+    bool once = has(m, 5);
+    m[5] = 1;
+    print(once, has(m, 5), m[5]);
+
+    // Arada silme.
+    bool vardi = has(m, 5);
+    remove(m, 5);
+    print(vardi, has(m, 5));
+
+    // Arada tabloyu değiştiren fonksiyon çağrısı.
+    bool yoktu = has(m, 9);
+    ekle(m, 9);
+    print(yoktu, has(m, 9), m[9]);
+
+    // has / oku / yaz kalıbı.
+    map<int64, int64> say = [];
+    for i in 0 .. 6 {
+        int64 k = i % 2;
+        if has(say, k) {
+            say[k] = say[k] + 1;
+        } else {
+            say[k] = 1;
+        }
+    }
+    print(say[0], say[1]);
+
+    // String anahtarlar (C'deki fonksiyon).
+    map<string, int> s = [];
+    bool bos = has(s, "a");
+    s["a" + ""] = 1;
+    print(bos, has(s, "a"), has(s, "a" + ""));
+
+    // Silme satırları kaydırır: aynı anahtarın satırı değişir.
+    map<int64, int64> sira = [];
+    sira[10] = 0;
+    sira[20] = 1;
+    sira[30] = 2;
+    int64 a = sira[30];
+    remove(sira, 10);
+    print(a, sira[20], sira[30]);
+
+    // Büyüyen tablo.
+    map<int64, int64> buyuk = [];
+    for i in 0 .. 1000 {
+        int64 k = i;
+        buyuk[k] = k % 2;
+    }
+    int64 tek = 0;
+    for i in 0 .. 1000 {
+        int64 k = i;
+        if has(buyuk, k) { tek = tek + buyuk[k]; }
+    }
+    print(len(buyuk), tek, buyuk[999]);
+
+    free(m);
+    free(say);
+    free(s);
+    free(sira);
+    free(buyuk);
+}

@@ -47,7 +47,7 @@ jobs:
           - name: Linux (arm64)
             os: ubuntu-24.04-arm
           - name: macOS (arm64)
-            os: macos-14
+            os: macos-15
           - name: macOS (x86_64)
             os: macos-15-intel
           - name: Windows (x86_64)
@@ -66,6 +66,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # libpq'nun alt sınırı: conda-forge'a OpenSSL 4 gelince (Aralık 2026)
+      # çözücü bazı platformlarda OpenSSL 4'ü seçip libpq için bağımlılık
+      # bilgisi olmayan 2016'dan kalma 9.5.3 paketine düşüyordu (güncel libpq
+      # "openssl <4" ister): macOS'ta başlıklar bulunamadı, Linux'ta postgres
+      # testi kaldı.
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: marlin
@@ -75,7 +80,7 @@ jobs:
             zlib
             zstd
             libxml2
-            libpq
+            libpq>=17
             libcurl
             libvulkan-headers
             cmake

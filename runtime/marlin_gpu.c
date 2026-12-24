@@ -63,6 +63,7 @@ typedef void* CUevent;
 typedef unsigned long long CUdeviceptr;
 
 #define CUDA_SUCCESS 0
+#define CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR 75
 #define CU_STREAM_NON_BLOCKING 1
 #define CU_EVENT_DEFAULT 0
 
@@ -72,6 +73,7 @@ typedef unsigned long long CUdeviceptr;
     X(cuDeviceGetCount, "cuDeviceGetCount", CUresult, (int*))                          \
     X(cuDeviceGet, "cuDeviceGet", CUresult, (CUdevice*, int))                          \
     X(cuDeviceGetName, "cuDeviceGetName", CUresult, (char*, int, CUdevice))            \
+    X(cuDeviceGetAttribute, "cuDeviceGetAttribute", CUresult, (int*, int, CUdevice))   \
     X(cuDevicePrimaryCtxRetain, "cuDevicePrimaryCtxRetain", CUresult, (CUcontext*, CUdevice)) \
     X(cuCtxPushCurrent, "cuCtxPushCurrent_v2", CUresult, (CUcontext))                  \
     X(cuCtxPopCurrent, "cuCtxPopCurrent_v2", CUresult, (CUcontext*))                   \
@@ -119,6 +121,7 @@ static int cudaPool; // havuz kullanılabiliyor
 
 static CUcontext context; // birincil bağlam (cihaz 0)
 static char cudaDeviceName[256];
+static int cudaMajor; // hesaplama yeteneğinin büyük sürümü (Maxwell 5, Pascal 6 ...)
 
 // ---------------------------------------------------------------------------
 // Sürücüler: hangisi var? (her biri bir kez yoklanır)
@@ -155,6 +158,7 @@ static int detect_cuda(void) {
     if (cuda.cuDeviceGet(&device, 0) != CUDA_SUCCESS) return 0;
     if (cuda.cuDevicePrimaryCtxRetain(&context, device) != CUDA_SUCCESS) return 0;
     cuda.cuDeviceGetName(cudaDeviceName, (int)sizeof cudaDeviceName, device);
+    cuda.cuDeviceGetAttribute(&cudaMajor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device);
 
     // Bellek havuzu: GPU belleği ayırmak ve bırakmak (cuMemAlloc / cuMemFree)
     // her biri ~0.1 ms sürer ve bırakma bütün aygıtı bekletir; @GPU çağrısı
@@ -215,7 +219,8 @@ static int allowed_backends(void) {
 enum { BACKEND_NONE = 0, BACKEND_CUDA = 1, BACKEND_VULKAN = 2 };
 static _Thread_local int backend; // bu iş parçacığındaki @GPU çağrısının arka ucu
 
-static const uint32_t NEEDS = MARLIN_GPU_NEEDS_FLOAT64 | MARLIN_GPU_NEEDS_INT64 | MARLIN_GPU_NEEDS_WIDE_GROUP;
+static const uint32_t NEEDS =
+    MARLIN_GPU_NEEDS_FLOAT64 | MARLIN_GPU_NEEDS_INT64 | MARLIN_GPU_NEEDS_WIDE_GROUP | MARLIN_GPU_NEEDS_INT64_ATOMICS;
 
 // Rapor (MARLIN_GPU_REPORT): her farklı karar bir kez yazılır. GPU varken
 // CPU'ya düşülürse sebebi de yazılır:
@@ -224,9 +229,9 @@ static const uint32_t NEEDS = MARLIN_GPU_NEEDS_FLOAT64 | MARLIN_GPU_NEEDS_INT64 
 //   marlin gpu: cpu (vulkan: float64 yok)        aygıt fonksiyonun istediğini yapamıyor
 //   marlin gpu: cpu (vulkan: cekirdek derlenemedi) çekirdeğin SPIR-V'si yok
 //   marlin gpu: cpu                               kullanılabilir GPU yok
-// Anahtar: 0-7 cpu (eksik özellik maskesi; 0 = GPU yok), 8 SPIR-V yok,
-// 9 cuda, 10 vulkan.
-static int reported[11];
+// Anahtar: 0-15 cpu (eksik özellik maskesi; 0 = GPU yok), 16 SPIR-V yok,
+// 17 cuda, 18 vulkan.
+static int reported[19];
 
 static void report_choice(int key, uint32_t missing) {
     if (__atomic_exchange_n(&reported[key], 1, __ATOMIC_ACQ_REL)) return;
@@ -234,14 +239,15 @@ static void report_choice(int key, uint32_t missing) {
     const int show = wanted && strcmp(wanted, "0") != 0;
     free(wanted);
     if (!show) return;
-    if (key == 9) fprintf(stderr, "marlin gpu: cuda (%s)\n", cudaDeviceName);
-    else if (key == 10) fprintf(stderr, "marlin gpu: vulkan (%s)\n", vk_backend_device_name());
-    else if (key == 8) fprintf(stderr, "marlin gpu: cpu (vulkan: cekirdek derlenemedi)\n");
+    if (key == 17) fprintf(stderr, "marlin gpu: cuda (%s)\n", cudaDeviceName);
+    else if (key == 18) fprintf(stderr, "marlin gpu: vulkan (%s)\n", vk_backend_device_name());
+    else if (key == 16) fprintf(stderr, "marlin gpu: cpu (vulkan: cekirdek derlenemedi)\n");
     else if (missing == 0) fprintf(stderr, "marlin gpu: cpu\n");
     else
-        fprintf(stderr, "marlin gpu: cpu (vulkan:%s%s%s yok)\n", (missing & MARLIN_GPU_NEEDS_FLOAT64) ? " float64" : "",
+        fprintf(stderr, "marlin gpu: cpu (vulkan:%s%s%s%s yok)\n", (missing & MARLIN_GPU_NEEDS_FLOAT64) ? " float64" : "",
                 (missing & MARLIN_GPU_NEEDS_INT64) ? " int64" : "",
-                (missing & MARLIN_GPU_NEEDS_WIDE_GROUP) ? " 256'lik blok" : "");
+                (missing & MARLIN_GPU_NEEDS_WIDE_GROUP) ? " 256'lik blok" : "",
+                (missing & MARLIN_GPU_NEEDS_INT64_ATOMICS) ? " 64 bitlik atomik islem" : "");
 }
 
 int32_t marlin_gpu_usable(int32_t requirements) {
@@ -249,20 +255,22 @@ int32_t marlin_gpu_usable(int32_t requirements) {
     const int a = allowed_backends();
     int chosen = BACKEND_NONE, key = 0;
     uint32_t missing = 0;
-    if ((a & ALLOW_CUDA) && !(r & MARLIN_GPU_NO_CUDA) && cuda_available()) {
+    if ((a & ALLOW_CUDA) && !(r & MARLIN_GPU_NO_CUDA) && cuda_available() &&
+        (!(r & MARLIN_GPU_NEEDS_SM60) || cudaMajor >= 6)) {
         chosen = BACKEND_CUDA; // NVIDIA: f64, i64 ve 256'lık bloklar her kartta var
-        key = 9;
+        key = 17;
     } else if ((a & ALLOW_VULKAN) && vk_backend_available()) {
         missing = r & NEEDS & ~vk_backend_supported();
         if (r & MARLIN_GPU_NO_VULKAN) {
-            key = 8;
+            key = 16;
         } else if (missing) {
-            // (bitler 1, 2, 8 → anahtar 1-7)
+            // (bitler 1, 2, 8, 128 → anahtar 1-15)
             key = ((missing & MARLIN_GPU_NEEDS_FLOAT64) ? 1 : 0) | ((missing & MARLIN_GPU_NEEDS_INT64) ? 2 : 0) |
-                  ((missing & MARLIN_GPU_NEEDS_WIDE_GROUP) ? 4 : 0);
+                  ((missing & MARLIN_GPU_NEEDS_WIDE_GROUP) ? 4 : 0) |
+                  ((missing & MARLIN_GPU_NEEDS_INT64_ATOMICS) ? 8 : 0);
         } else {
             chosen = BACKEND_VULKAN;
-            key = 10;
+            key = 18;
         }
     }
     backend = chosen;
@@ -308,14 +316,18 @@ static MarlinGpuPackage open_package(const void* data, size_t size) {
     if (size < MARLIN_GPU_PACKAGE_HEADER || memcmp(bytes, MARLIN_GPU_PACKAGE_MAGIC, 8) != 0)
         marlin_rt_panic("GPU paketi bozuk");
     const uint32_t ptxSize = read_u32(bytes + 8), spirvSize = read_u32(bytes + 12);
+    const uint32_t tableSize = read_u32(bytes + 16), portableSize = read_u32(bytes + 20);
     const size_t ptxAt = MARLIN_GPU_PACKAGE_HEADER;
     const size_t spirvAt = ptxAt + ((ptxSize + 3u) & ~3u);
     const size_t tableAt = spirvAt + spirvSize;
+    const size_t portableAt = tableAt + ((tableSize + 3u) & ~3u);
     MarlinGpuPackage package;
     package.ptx = ptxSize ? (const char*)bytes + ptxAt : NULL;
     package.spirv = bytes + spirvAt;
     package.spirv_size = spirvSize;
     package.table = (const char*)bytes + tableAt;
+    package.spirv_portable = bytes + portableAt;
+    package.spirv_portable_size = portableSize;
     return package;
 }
 

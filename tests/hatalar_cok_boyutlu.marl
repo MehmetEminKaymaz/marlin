@@ -1,7 +1,7 @@
 // Boyut sayısıyla ilgili derleme hataları.
 // error: matrisin boyut sayisi 1 ya da daha buyuk bir tamsayi olmali
 // error: matrix<int, 3> icin 'zeros' 3 boyut uzunlugu bekler (verilen: 2)
-// error: matrislerin boyut sayilari farkli: matrix<int, 1> ve matrix<int>
+// error: tip uyusmazligi: beklenen matrix<int, 1>, bulunan matrix<int>
 // error: tip uyusmazligi: beklenen matrix<int>, bulunan matrix<int, 1>
 // error: matrix<int, 1> 1 indeks bekler (verilen: 2)
 // error: 'transpose' iki boyutlu matris bekler (bulunan: matrix<int, 1>)
@@ -16,7 +16,7 @@ func main() -> void {
     matrix<int, 3> b = zeros(2, 2);
     matrix<int, 1> v = [1, 2];
     matrix<int> m = [[1, 2]];
-    let c = v + m;
+    matrix<int, 1> c = v + m;  // yayinlama: sonuc iki boyutlu
     m = v;
     print(v[0, 1]);
     print(transpose(v));

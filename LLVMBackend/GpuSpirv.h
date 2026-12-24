@@ -40,6 +40,10 @@ namespace marlin {
 
 struct GpuKernelPackage {
     std::vector<uint32_t> spirv; // boşsa SPIR-V yok
+    // Ondalıklı atomik toplamayı karşılaştır-değiştir döngüsüyle yapan sürüm
+    // (ana sürüm aygıtın yerel komutunu kullanıyorsa; GpuSpirv.cpp,
+    // FloatAtomics). Boşsa ana sürüm her aygıtta çalışır.
+    std::vector<uint32_t> spirvPortable;
     std::string table;           // çekirdek tablosu (gpu_package.h)
     uint32_t requirements = 0;   // MARLIN_GPU_* bitleri
     std::string error;           // SPIR-V üretilemediyse sebebi

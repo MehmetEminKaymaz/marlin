@@ -1,0 +1,96 @@
+// output: 1 5 true
+// output: 3 5 true
+// output: 64 64 true
+// output: 65 65 true
+// output: 300 500 true
+// output: true
+// output: true true
+// output: false
+// output: 49993
+// output: 12000.0
+// sum()'ın toplama sırası dilin parçasıdır (bkz. LLVMBackend/ReproducibleSum.h):
+// 4096'lık bloklar, blokta 8 kısmi toplam ve sabit birleştirme ağacı, blok
+// toplamları soldan sağa. Burada aynı sıra elle yazılır; sum() ile bit bit
+// aynı olmalı: tek blokta, çok blokta (bloklar paralel), paralel döngünün
+// içinde (bloklar sıralı) ve bir ifadenin toplamında.
+
+func eleman(matrix<float64> m, int p) -> float64 {
+    return m[p / cols(m), p % cols(m)];
+}
+
+func blokluToplam(matrix<float64> m) -> float64 {
+    int n = rows(m) * cols(m);
+    float64 toplam = 0.0;
+    for bas in 0 .. n step 4096 {
+        int son = bas + 4096;
+        if son > n { son = n; }
+        float64[8] t;
+        for k in 0 .. 8 { t[k] = 0.0; }
+        int gruplar = bas + (son - bas) / 8 * 8;
+        for g in bas .. gruplar step 8 {
+            for k in 0 .. 8 { t[k] = t[k] + eleman(m, g + k); }
+        }
+        float64 blok = ((t[0] + t[1]) + (t[2] + t[3])) + ((t[4] + t[5]) + (t[6] + t[7]));
+        for p in gruplar .. son { blok = blok + eleman(m, p); }
+        toplam = toplam + blok;
+    }
+    return toplam;
+}
+
+func soldanSaga(matrix<float64> m) -> float64 {
+    float64 toplam = 0.0;
+    for p in 0 .. rows(m) * cols(m) { toplam = toplam + eleman(m, p); }
+    return toplam;
+}
+
+// Sıraya duyarlı değerler: 1 / (p + 1), işaret değişerek
+func doldur(int r, int c) -> matrix<float64> {
+    matrix<float64> m = zeros(r, c);
+    for i in 0 .. r {
+        for j in 0 .. c {
+            int p = i * c + j;
+            float64 v = 1.0 / (p + 1);
+            if p % 3 == 0 { v = 0.0 - v * 1000.0; }
+            m[i, j] = v;
+        }
+    }
+    return m;
+}
+
+func dene(int r, int c) -> void {
+    matrix<float64> m = doldur(r, c);
+    print(r, c, sum(m) == blokluToplam(m));
+}
+
+func main() -> void {
+    dene(1, 5);         // tek grup bile yok
+    dene(3, 5);         // bir grup ve kalan
+    dene(64, 64);       // tam bir blok
+    dene(65, 65);       // iki blok
+    dene(300, 500);     // 37 blok, paralel
+
+    // Bir ifadenin toplamı: önce ifade, sonra aynı sıra
+    matrix<float64> a = doldur(300, 500);
+    matrix<float64> b = a * 3.0 - 1.0;
+    print(sum(a * 3.0 - 1.0) == blokluToplam(b));
+
+    // Paralel döngünün içinde aynı sonuç
+    list<float64> u = [0.0, 0.0];
+    parallel for k in 0 .. 2 {
+        u[k] = sum(a);
+    }
+    print(u[0] == sum(a), u[1] == sum(a));
+
+    // Soldan sağa toplamdan farklı olabilir (sıra gerçekten değişti)
+    print(sum(a) == soldanSaga(a));
+
+    // Tamsayılar: sıra sonucu değiştirmez
+    matrix<int> t = fill(300, 500, 7);
+    t[0, 0] = -1000000;
+    print(sum(t));
+
+    // Üç boyut: 20 x 30 x 40
+    matrix<float64, 3> w = ones(20, 30, 40);
+    print(sum(w * 0.5));
+    free(u);
+}

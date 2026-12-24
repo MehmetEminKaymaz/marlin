@@ -15,6 +15,8 @@ typedef struct {
     const unsigned char* spirv;
     size_t spirv_size;        // bayt; 0: yok
     const char* table;
+    const unsigned char* spirv_portable; // taşınabilir SPIR-V (gpu_package.h)
+    size_t spirv_portable_size;          // bayt; 0: yok
 } MarlinGpuPackage;
 
 // --- Vulkan (marlin_gpu_vulkan.c) ---

@@ -1,0 +1,9 @@
+// expect: 1
+// output: once
+// stderr: calisma zamani hatasi (satir 8): dilim sinir disinda ([3:5, 0:3], boyut 4x3)
+// Dilim sınırı matrisin dışında: mesaj her boyutun aralığını ve şekli gösterir.
+func main() -> void {
+    matrix<float64> a = zeros(4, 3);
+    print("once");
+    print(a[3:5, :]);
+}

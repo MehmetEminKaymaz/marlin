@@ -1,0 +1,10 @@
+// expect: 1
+// output: 2
+// stderr: calisma zamani hatasi (satir 8): matris indeksi sinir disinda (indeks [2], boyut 2)
+// Döngü sınırı matrisin boyutu olsa da indeks hesaplanmışsa (i + 1) denetim kalır.
+func main() -> void {
+    matrix<int, 1> a = [1, 2];
+    for i in 0 .. shape(a, 0) {
+        print(a[i + 1]);
+    }
+}

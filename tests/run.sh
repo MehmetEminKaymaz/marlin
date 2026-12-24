@@ -15,6 +15,12 @@
 #   // leaks: 0       -> program biterken bırakılmamış string kalmamalı.
 #                        (Stringlerin belleği kendiliğinden bırakılır; listeler
 #                        elle bırakıldığı için test listelerini free etmelidir.)
+#   // flags: secenek -> derleyiciye her yapılandırmada ayrıca verilecek seçenekler
+#                        (ör. "// flags: --fast-math").
+#   // cpu: generic   -> program bir de -O2 ile derlenip MARLIN_CPU=generic ile
+#                        çalıştırılır: x86-64'te işlemciye göre seçilen fonksiyon
+#                        kopyalarından generic olanı (bkz. LLVMBackend/CpuDispatch.h).
+#                        AVX2'li makinede de iki kopyanın aynı sonucu verdiği sınanır.
 #
 # HTTP sunucusu testleri (std.http):
 #
@@ -95,23 +101,31 @@ for src in *.marl; do
     port=$(sed -n 's|^// http: *||p' "$src" | head -1)
     sed -n -e 's|^// reply: \(.*\)$|\1|p' -e 's|^// reply:$||p' "$src" > "$TMP/expected_replies"
 
+    extra_flags=$(sed -n 's|^// flags: *||p' "$src" | head -1)
     configs=("-O0" "-O2")
     if grep -q '^@GPU' "$src"; then
-        configs=("-O0" "-O2" "-O0 @vulkan" "-O2 @vulkan" "-O2 @vulkan-ayrik" "-O0 @cpu" "-O2 @cpu")
+        configs=("-O0" "-O2" "-O0 @vulkan" "-O2 @vulkan" "-O2 @vulkan-ayrik" "-O2 @vulkan-cas" "-O0 @cpu" "-O2 @cpu")
     fi
+    if grep -q '^// cpu: generic' "$src"; then configs+=("-O2 @generic"); fi
 
     for opt in "${configs[@]}"; do
         # "@cpu" / "@vulkan": program MARLIN_GPU=cpu / vulkan ile çalıştırılır.
         # "@vulkan-ayrik": Vulkan, ayrık kartın bellek düzeniyle (kartın kendi
         # belleği + ara tampon; MARLIN_VULKAN_STAGING=1) — yazılım sürücüsünde
         # de sınanabilsin diye zorlanır.
+        # "@vulkan-cas": Vulkan, aygıtın yerel ondalıklı atomik toplaması yokmuş
+        # gibi (ondalıklı birikim karşılaştır-değiştir döngüsüyle).
         gpu_env=""
         staging=""
+        noatomic=""
+        cpu_env=""
         copt="$opt" # derleyicinin seçenekleri ($opt raporlarda etiket olarak kalır)
         case "$opt" in *" @"*) gpu_env="${opt##* @}"; copt="${opt% @*}" ;; esac
         if [ "$gpu_env" = vulkan-ayrik ]; then gpu_env=vulkan; staging=1; fi
+        if [ "$gpu_env" = vulkan-cas ]; then gpu_env=vulkan; noatomic=1; fi
+        if [ "$gpu_env" = generic ]; then gpu_env=""; cpu_env=generic; fi
         # ($opt bilerek tırnaksız: birden çok seçenek içerebilir)
-        $TIMEOUT "$COMPILER" "$src" $copt -o "$PROG" > "$TMP/err" 2>&1
+        $TIMEOUT "$COMPILER" "$src" $copt $extra_flags -o "$PROG" > "$TMP/err" 2>&1
         rc=$?
         if [ -n "$TIMEOUT" ] && [ "$rc" = 124 ]; then
             bad "$src $opt" "zaman asimi (60 sn): derleyici takildi"; continue
@@ -124,7 +138,7 @@ for src in *.marl; do
         fi
         : > "$TMP/replies"
         if [ -n "$port" ]; then
-            MARLIN_STRING_CHECK=1 MARLIN_VULKAN_STAGING="$staging" MARLIN_GPU="$gpu_env" MARLIN_GPU_REPORT=1 $TIMEOUT "$PROG" > "$TMP/actual" 2> "$TMP/stderr" &
+            MARLIN_STRING_CHECK=1 MARLIN_CPU="$cpu_env" MARLIN_VULKAN_STAGING="$staging" MARLIN_VULKAN_NO_ATOMIC_FLOAT="$noatomic" MARLIN_GPU="$gpu_env" MARLIN_GPU_REPORT=1 $TIMEOUT "$PROG" > "$TMP/actual" 2> "$TMP/stderr" &
             server=$!
             while IFS= read -r request; do
                 $PY http_gonder.py "$port" "$request" >> "$TMP/replies" 2>&1
@@ -132,7 +146,7 @@ for src in *.marl; do
             wait "$server"
             code=$?
         else
-            MARLIN_STRING_CHECK=1 MARLIN_VULKAN_STAGING="$staging" MARLIN_GPU="$gpu_env" MARLIN_GPU_REPORT=1 $TIMEOUT "$PROG" > "$TMP/actual" 2> "$TMP/stderr"
+            MARLIN_STRING_CHECK=1 MARLIN_CPU="$cpu_env" MARLIN_VULKAN_STAGING="$staging" MARLIN_VULKAN_NO_ATOMIC_FLOAT="$noatomic" MARLIN_GPU="$gpu_env" MARLIN_GPU_REPORT=1 $TIMEOUT "$PROG" > "$TMP/actual" 2> "$TMP/stderr"
             code=$?
         fi
         if [ -n "$TIMEOUT" ] && [ "$code" = 124 ]; then

@@ -6,6 +6,10 @@
 #define ASTBUILDER_H
 #include <marlinBaseVisitor.h>
 #include "ASTNode.h"
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
 
 
 class ASTBuilder : public marlinBaseVisitor {
@@ -293,8 +297,29 @@ virtual std::any visitForCollectionStatement(marlinParser::ForCollectionStatemen
 
 virtual std::any visitNumberExpr(marlinParser::NumberExprContext *ctx) override {
     std::string text = ctx->NUMBER()->getText();
-    if (text.find('.') != std::string::npos) return static_cast<Expression*>(new FloatLiteral(std::stod(text)));
-    return static_cast<Expression*>(new IntegerLiteral(std::stoll(text)));
+    // Nokta ya da üs (1.5, 2e10, 1.0e-3) içeren sayı float64'tür.
+    if (text.find_first_of(".eE") != std::string::npos) {
+        // strtod: çok küçük değer (1e-400) 0'a ya da alt normale yuvarlanır;
+        // yalnızca taşma (1e400, sonsuz) hatadır.
+        auto* literal = new FloatLiteral(std::strtod(text.c_str(), nullptr));
+        literal->tooLarge = std::isinf(literal->value); // Sema hata verir
+        return static_cast<Expression*>(literal);
+    }
+    // Literal her zaman negatif olmayan bir sayıdır (eksi işareti ayrı bir
+    // işleçtir); uint64'e kadar her değer okunur: 18446744073709551615 ve
+    // -9223372036854775808 (2^63'ün eksilisi) geçerlidir.
+    //
+    // Taşma istisnayla (std::stoull + out_of_range) değil, from_chars'ın dönüş
+    // koduyla anlaşılır: macOS arm64'te (conda ortamındaki derleyici) bu
+    // istisna yakalanamıyor, derleyici std::terminate ile çöküyordu.
+    auto* literal = new IntegerLiteral(0);
+    uint64_t value = 0;
+    const auto [end, status] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (status == std::errc() && end == text.data() + text.size())
+        literal->value = static_cast<int64_t>(value);
+    else
+        literal->tooLarge = true; // Sema hata verir (NUMBER yalnızca rakamdır: tek sebep taşma)
+    return static_cast<Expression*>(literal);
 }
 
 virtual std::any visitStringExpr(marlinParser::StringExprContext *ctx) override {
@@ -338,6 +363,39 @@ virtual std::any visitArrayAccessExpr(marlinParser::ArrayAccessExprContext *ctx)
     for (auto* e : ctx->exprList()->expression())
         access->indices.push_back(std::unique_ptr<Expression>(std::any_cast<Expression*>(visit(e))));
     return static_cast<Expression*>(access);
+}
+
+virtual std::any visitSliceExpr(marlinParser::SliceExprContext *ctx) override {
+    auto target = std::unique_ptr<Expression>(std::any_cast<Expression*>(visit(ctx->expression())));
+    auto slice = new SliceExpr(std::move(target));
+    setLoc(slice, ctx->getStart());
+    auto expr = [&](marlinParser::ExpressionContext* e) {
+        return e ? std::unique_ptr<Expression>(std::any_cast<Expression*>(visit(e))) : nullptr;
+    };
+    auto range = [&](marlinParser::SliceRangeContext* r) {
+        SliceExpr::Item item;
+        item.range = true;
+        item.start = expr(r->start);
+        item.end = expr(r->end);
+        slice->items.push_back(std::move(item));
+    };
+    auto* list = ctx->sliceList();
+    for (auto* e : list->expression()) {
+        SliceExpr::Item item;
+        item.start = expr(e);
+        slice->items.push_back(std::move(item));
+    }
+    range(list->sliceRange());
+    for (auto* item : list->sliceItem()) {
+        if (item->sliceRange()) {
+            range(item->sliceRange());
+        } else {
+            SliceExpr::Item index;
+            index.start = expr(item->expression());
+            slice->items.push_back(std::move(index));
+        }
+    }
+    return static_cast<Expression*>(slice);
 }
 
 virtual std::any visitFunctionCallExpr(marlinParser::FunctionCallExprContext *ctx) override {
@@ -433,7 +491,12 @@ virtual std::any visitArrayOrBaseType(marlinParser::ArrayOrBaseTypeContext *ctx)
     if (ctx->NUMBER()) {
         auto arrType = new Type(TypeKind::Array);
         arrType->elementType = std::move(baseType);
-        arrType->arraySize = std::stoi(ctx->NUMBER()->getText());
+        // Boyut yalnızca rakamlardan oluşan, int'e sığan bir sayı olabilir; değilse
+        // (1.5, 1e3, çok büyük) -1 kalır ve Sema "pozitif tamsayı" hatası verir.
+        const std::string text = ctx->NUMBER()->getText();
+        arrType->arraySize = -1;
+        if (text.find_first_not_of("0123456789") == std::string::npos && text.size() <= 9)
+            arrType->arraySize = std::stoi(text);
         return arrType;
     }
     return baseType.release();
@@ -451,7 +514,7 @@ virtual std::any visitMatrixType(marlinParser::MatrixTypeContext *ctx) override 
     matrixType->rank = 2;
     if (ctx->NUMBER()) {
         std::string text = ctx->NUMBER()->getText();
-        const bool isInteger = text.find('.') == std::string::npos && text.size() <= 3;
+        const bool isInteger = text.find_first_not_of("0123456789") == std::string::npos && text.size() <= 3;
         matrixType->rank = isInteger ? std::stoi(text) : -1;
     }
     return matrixType;

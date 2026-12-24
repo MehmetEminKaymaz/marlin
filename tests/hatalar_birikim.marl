@@ -1,0 +1,52 @@
+// Paralel döngüde birikim kurallarının ihlalleri.
+// error: birikim (s = s + ...) yalnizca sayilarla yapilabilir
+// error: tamsayi birikime ondalikli deger eklenemez
+// error: matris parametresi 'p' degistirilemez
+// error: 'a' ayni paralel dongude farkli islemlerle biriktirilemez
+// error: 't' bu paralel dongude biriktiriliyor
+// error: paralel dongude dongu disinda tanimli 'u' degiskenine atama yapilamaz
+// error: 'h' bu paralel dongude biriktiriliyor
+// error: paralel dongude dongu disinda tanimli 'k' degiskenine atama yapilamaz
+// error: global degiskene birikim de yapilamaz
+// error: paralel dongude dongu disinda tanimli 'w' degiskenine atama yapilamaz
+int sayac = 0;
+
+func degistir(matrix<int> p) -> void {
+    parallel for i in 0 .. 10 { p[0, 0] = p[0, 0] + 1; }
+}
+
+func main() -> void {
+    string s = "";
+    int n = 0;
+    int a = 0;
+    int t = 0;
+    int u = 0;
+    int k = 0;
+    int w = 0;
+    list<int> h = [0, 0];
+    parallel for i in 0 .. 10 { s = s + "x"; }
+    parallel for i in 0 .. 10 { n = n + 0.5; }
+    parallel for i in 0 .. 10 {
+        a = a + i;
+        a = max(a, i);
+    }
+    // Biriktirilen değer döngüde okunamaz, başka biçimde yazılamaz.
+    parallel for i in 0 .. 10 {
+        t = t + i;
+        if t > 5 { print(i); }
+    }
+    parallel for i in 0 .. 10 {
+        u = u + 1;
+        u = 3;
+    }
+    parallel for i in 0 .. 10 {
+        h[i % 2] = h[i % 2] + 1;
+        int okunan = h[0];
+    }
+    // Biçime uymayan: hedef sağ tarafta başka bir yerde de geçer, ya da
+    // çıkarmanın sağındadır.
+    parallel for i in 0 .. 10 { k = k + k * i; }
+    parallel for i in 0 .. 10 { sayac = sayac + 1; }
+    parallel for i in 0 .. 10 { w = i - w; }
+    free(h);
+}

@@ -1,0 +1,14 @@
+// expect: 1
+// output: 1
+// output: 2
+// stderr: calisma zamani hatasi (satir 12): matris indeksi sinir disinda (indeks [2, 0], boyut 2x1)
+// Sınır değişkeni sonradan değişirse (iki kez yazılırsa) ya da indeks
+// hesaplanırsa denetim kalır.
+func main() -> void {
+    matrix<int> a = [[1], [2]];
+    int n = rows(a);
+    n = n + 1;
+    for i in 0 .. n {
+        print(a[i, 0]);
+    }
+}

@@ -171,6 +171,24 @@ set(PROJECT_SOURCES
         LLVMBackend/GpuSpirv.h
         LLVMBackend/ParallelMatmul.cpp
         LLVMBackend/ParallelMatmul.h
+        LLVMBackend/ParallelElementwise.cpp
+        LLVMBackend/ParallelElementwise.h
+        LLVMBackend/ListRealloc.cpp
+        LLVMBackend/ListRealloc.h
+        LLVMBackend/BoundsCheckElim.cpp
+        LLVMBackend/BoundsCheckElim.h
+        LLVMBackend/DynamicParallelFor.cpp
+        LLVMBackend/DynamicParallelFor.h
+        LLVMBackend/ParallelAccumulate.cpp
+        LLVMBackend/ParallelAccumulate.h
+        LLVMBackend/VectorToLLVM.cpp
+        LLVMBackend/VectorToLLVM.h
+        LLVMBackend/CpuDispatch.cpp
+        LLVMBackend/CpuDispatch.h
+        LLVMBackend/ReproducibleSum.cpp
+        LLVMBackend/ReproducibleSum.h
+        LLVMBackend/RuntimeInline.cpp
+        LLVMBackend/RuntimeInline.h
         LLVMBackend/NestedParallel.cpp
         LLVMBackend/NestedParallel.h
         AST/Builtins.h
@@ -181,6 +199,8 @@ set(PROJECT_SOURCES
         AST/SemaStruct.cpp
         AST/SemaTask.cpp
         AST/SemaBorrow.cpp
+        AST/SemaVersion.cpp
+        AST/SemaRefcount.cpp
         AST/Sema.h
 )
 
@@ -227,8 +247,10 @@ add_executable(marlin
 # kullanır (AST üzerinde dynamic_cast, ANTLR).
 set(MARLIN_NO_RTTI "$<IF:$<CXX_COMPILER_ID:MSVC>,/GR-,-fno-rtti>")
 set_source_files_properties(LLVMBackend/GpuOffload.cpp LLVMBackend/ParallelMatmul.cpp
-        LLVMBackend/NestedParallel.cpp LLVMBackend/GpuSpirv.cpp
-        LLVMBackend/NativeCodegen.cpp PROPERTIES COMPILE_OPTIONS "${MARLIN_NO_RTTI}")
+        LLVMBackend/ParallelElementwise.cpp LLVMBackend/ReproducibleSum.cpp
+        LLVMBackend/ListRealloc.cpp LLVMBackend/VectorToLLVM.cpp LLVMBackend/CpuDispatch.cpp
+        LLVMBackend/NestedParallel.cpp LLVMBackend/GpuSpirv.cpp LLVMBackend/ParallelAccumulate.cpp
+        LLVMBackend/NativeCodegen.cpp LLVMBackend/BoundsCheckElim.cpp LLVMBackend/DynamicParallelFor.cpp PROPERTIES COMPILE_OPTIONS "${MARLIN_NO_RTTI}")
 # Dil sunucusu da MLIR'in LSP kütüphanesinin sınıflarını (llvm::ErrorInfo ...)
 # kullanır; aynı sebeple RTTI'siz derlenir. AST'ye dokunan kısmı ayrı bir
 # dosyadadır (Lsp/MarlinCheck.cpp).
@@ -259,6 +281,7 @@ add_library(marlinrt STATIC
         runtime/marlin_async.c
         runtime/marlin_library.c
         runtime/marlin_map.c
+        runtime/marlin_cpu.c
         runtime/marlin_gpu.c
         runtime/marlin_gpu_vulkan.c
         runtime/marlin_gpu_internal.h
@@ -284,6 +307,14 @@ endif()
 # ("TLS transition from R_X86_64_TLSLD to R_X86_64_TPOFF32 failed").
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_options(marlinrt PRIVATE -ftls-model=initial-exec -fplt)
+endif()
+# Çalışma zamanı, derlenen her programın bir parçasıdır: derleyici Debug
+# derlense de (geliştirme dizini) optimizasyonlu derlenir; aksi halde stringler,
+# map'ler ve diğer çalışma zamanı işlemleri yerel ölçümlerde (bench/cpu)
+# dağıtılan pakettekinden çok daha yavaş görünür. Hata ayıklama bilgisi kalır.
+# (MSVC'de Debug'ın /RTC1'i /O2 ile birlikte kullanılamaz; orada dokunulmaz.)
+if(NOT MSVC)
+    target_compile_options(marlinrt PRIVATE $<$<CONFIG:Debug>:-O2>)
 endif()
 # macOS: sürücülerin (MoltenVK) Objective-C istisnalarını yakalayan küçük parça.
 if(APPLE)

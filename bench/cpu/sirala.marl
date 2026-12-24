@@ -1,0 +1,42 @@
+// Hızlı sıralama (özyinelemeli, liste parametresi, takas): 2M int64.
+func sirala(list<int64> a, int64 lo, int64 hi) -> void {
+    while lo < hi {
+        int64 pivot = a[(lo + hi) / 2];
+        int64 i = lo;
+        int64 j = hi;
+        while i <= j {
+            while a[i] < pivot { i = i + 1; }
+            while a[j] > pivot { j = j - 1; }
+            if i <= j {
+                int64 t = a[i];
+                a[i] = a[j];
+                a[j] = t;
+                i = i + 1;
+                j = j - 1;
+            }
+        }
+        if j - lo < hi - i {
+            sirala(a, lo, j);
+            lo = i;
+        } else {
+            sirala(a, i, hi);
+            hi = j;
+        }
+    }
+}
+
+func main() -> void {
+    int64 n = 2000000;
+    list<int64> a = [];
+    int64 s = 12345;
+    for i in 0 .. n {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        push(a, s);
+    }
+    float64 once = time();
+    sirala(a, 0, n - 1);
+    float64 sure = time() - once;
+    print("sirala_ms", sure * 1000.0);
+    print("sagla", a[0], a[n / 2], a[n - 1]);
+    free(a);
+}

@@ -1,0 +1,173 @@
+// Paralel döngüde birikim: x = x + e, x = x - e, min, max; dışarıdaki sayı
+// değişkenine ve dizi / liste / matris elemanına (histogram). CPU'da her
+// parça kendi kopyasında biriktirir, kopyalar sabit sırayla birleşir.
+// Ondalıklı değerler (0.5'in katları) her sırada aynı sonucu verir.
+// cpu: generic
+// output: 49950000 -50000.0 3 999 4294967295 7
+// output: 10000 10000 100000.0 10000.0
+// output: 12400 12500 12500 12500
+// output: 5000050000 5000050000
+// output: 0 7 -1
+// output: 3675 1500
+// output: 120 405
+// output: 100 400 20100
+// output: 30000 1 1
+// output: 4950 1225 2500.0
+// output: 160
+// output: 2450 49
+// output: 3
+
+struct Ayar {
+    float64 agirlik;
+    int64 adet;
+}
+
+// Liste parametresine birikim (fonksiyon listeyi değiştirir).
+func say(list<int> etiketler, list<int64> sayac) -> void {
+    parallel for i in 0 .. len(etiketler) {
+        sayac[etiketler[i]] = sayac[etiketler[i]] + 1;
+    }
+}
+
+// Paralel döngüsü olan fonksiyon görevden çağrılır (coroutine olarak üretilir;
+// yerel değişkenler yığıtta değil).
+func gorevde_topla(int n) -> int64 {
+    int64 t = 0;
+    parallel for i in 0 .. n { t = t + i; }
+    return t;
+}
+
+func main() -> void {
+    int n = 100000;
+    list<int64> l = [];
+    for i in 0 .. n { push(l, i % 1000); }
+
+    // Sayı değişkenleri
+    int64 toplam = 0;
+    float64 ft = 0.0;
+    int64 enk = 1000000;
+    int64 enb = -1;
+    uint64 uenk = 4294967295;
+    uint uenb = 7;
+    // Elemanlar
+    list<int> kutu = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    matrix<float64> m = zeros(2, 5);
+    int[4] d = [0, 0, 0, 0];
+    parallel for i in 0 .. n {
+        toplam = toplam + l[i];
+        ft = ft - 0.5;
+        enk = min(enk, l[i] + 3);
+        enb = max(l[i], enb);
+        uint64 v = 4294967295 + l[i];
+        uenk = min(uenk, v);
+        uenb = max(uenb, 3);
+        kutu[l[i] % 10] = kutu[l[i] % 10] + 1;
+        m[i % 2, i % 5] = m[i % 2, i % 5] + 1.0;
+        if l[i] > 500 { d[i % 4] = d[i % 4] + 1; }
+    }
+    print(toplam, ft, enk, enb, uenk, uenb);
+    print(kutu[0], kutu[9], sum(m), m[1, 4]);
+    print(d[0], d[1], d[2], d[3]);
+
+    // Toplananın sırası tamsayıda önemsiz: 1 + 2 + ... + 100000, int64; hedefin
+    // döngüden önceki değeri korunur.
+    int64 s1 = 0;
+    int64 s2 = 5000050000;
+    parallel for i in 1 .. 100001 {
+        s1 = s1 + i;
+        s2 = s2 - i;
+    }
+    print(s1, s2 + s1);
+
+    // Boş aralık: hedef değişmez.
+    int64 bos = 0;
+    int64 bos_min = 7;
+    int kucuk = -1;
+    parallel for i in 5 .. 5 {
+        bos = bos + 1;
+        bos_min = min(bos_min, 0);
+        kucuk = max(kucuk, 100);
+    }
+    print(bos, bos_min, kucuk);
+
+    // continue; adımlı aralık; döngünün içinde tanımlı değişkenle sıralı iç döngü.
+    int64 cift = 0;
+    int64 adet = 0;
+    parallel for i in 0 .. 200 step 2 {
+        if i % 4 == 2 { continue; }
+        int64 yerel = 0;
+        for k in 0 .. 3 { yerel = yerel + 1; }
+        cift = cift + i / 4 * 3;
+        adet = adet + yerel * 10;
+    }
+    print(cift, adet);
+
+    // İç içe paralel döngü: içteki dıştakinin hedefine biriktirir; içteki
+    // döngünün kendi hedefi (dıştakinin yinelemesine özel) de olur.
+    int64 ic_toplam = 0;
+    list<int64> satir = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    parallel for i in 0 .. 10 {
+        int64 bu_satir = 0;
+        parallel for j in 0 .. 10 {
+            ic_toplam = ic_toplam + 1;
+            bu_satir = bu_satir + i * j;
+        }
+        satir[i] = bu_satir;
+    }
+    print(ic_toplam + 20, satir[9]);
+
+    // Liste parametresine birikim; görevden çağrılan fonksiyonda birikim.
+    list<int> etiket = [];
+    for i in 0 .. 500 { push(etiket, i % 5); }
+    list<int64> sayac = [0, 0, 0, 0, 0];
+    say(etiket, sayac);
+    task<int64> g = marl gorevde_topla(201);
+    print(sayac[0], sayac[4] * 4, await(g));
+
+    // Büyük hedef: yineleme sayısından çok eleman (tek parça) ve 16384'ten çok
+    // elemanlı (paralel birleştirme).
+    matrix<int64, 1> h = zeros(30000);
+    parallel for i in 0 .. 1000 { h[i * 30] = h[i * 30] + 30; }
+    list<int> buyuk = [];
+    for i in 0 .. 20000 { push(buyuk, 0); }
+    parallel for i in 0 .. 100000 { buyuk[i % 20000] = buyuk[i % 20000] + 1; }
+    int64 hb = 0;
+    for i in 0 .. 30000 { hb = hb + h[i]; }
+    print(hb, h[29970] / 30, buyuk[19999] / 5);
+
+    // Bir döngüde birden çok hedef, farklı tipler; struct alanı.
+    int64 a1 = 0;
+    int a2 = 0;
+    Ayar ayar = Ayar(0.0, 0);
+    parallel for i in 0 .. 100 {
+        a1 = a1 + i;
+        if i < 50 { a2 = a2 + i; }
+        ayar.agirlik = ayar.agirlik + 25.0;
+    }
+    print(a1, a2, ayar.agirlik);
+
+    // Birikim, sıralı iç döngünün içinde.
+    matrix<int64> izgara = zeros(4, 4);
+    parallel for i in 0 .. 10 {
+        for r in 0 .. 4 {
+            for c in 0 .. 4 { izgara[r, c] = izgara[r, c] + 1; }
+        }
+    }
+    print(sum(izgara));
+
+    // Döngüden sonra hedef olağan biçimde kullanılır.
+    int64 sonra = 0;
+    parallel for i in 0 .. 50 { sonra = sonra + i * 2; }
+    sonra = sonra + 0;
+    int64 en_buyuk = 0;
+    parallel for i in 0 .. 50 { en_buyuk = max(en_buyuk, i); }
+    print(sonra, en_buyuk);
+
+    // Birikim yapılmayan dış değişken döngüde okunabilir.
+    int64 carpan = 3;
+    int64 oku = 0;
+    parallel for i in 0 .. 1 { oku = oku + carpan; }
+    print(oku);
+
+    free(l); free(kutu); free(satir); free(etiket); free(sayac); free(buyuk);
+}

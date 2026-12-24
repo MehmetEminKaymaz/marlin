@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "ASTNode.h"
 
@@ -42,6 +43,7 @@ public:
     void visit(Identifier* node) override;
     void visit(ListLiteral* node) override;
     void visit(ArrayAccessExpr* node) override;
+    void visit(SliceExpr* node) override;
     void visit(FunctionCallExpr* node) override;
     void visit(MemberExpr* node) override;
     void visit(MarlExpr* node) override;
@@ -225,6 +227,53 @@ private:
     void visitLoopBody(LoopStmt* loop);
 
     // -----------------------------------------------------------------------
+    // Döngü sürümleme (SemaVersion.cpp)
+    //
+    // Gövdesi hiçbir listenin uzunluğunu değiştiremeyen en içteki aralık
+    // döngülerinde, döngü değişkeniyle yapılan liste erişimleri (l[i]) bir
+    // kez, döngüye girerken denetlenebilir. Kurallar dosyanın başında.
+    // -----------------------------------------------------------------------
+    struct VersionLoop {
+        ForRangeStmt* loop;
+        int bodyDepth;                          // döngü değişkeninin kapsamı
+        bool blocked = false;                   // gövdede sürümlemeyi engelleyen bir şey var
+        std::vector<std::string> callees;       // gövdeden doğrudan çağrılan fonksiyonlar
+        std::vector<ArrayAccessExpr*> accesses; // aday erişimler
+    };
+    std::vector<VersionLoop> versionLoops;      // içinde bulunulan aday döngüler
+    std::vector<VersionLoop> finishedVersionLoops;
+    void beginVersionLoop(ForRangeStmt* loop);
+    void endVersionLoop();
+    void blockVersioning();                     // içinde bulunulan bütün aday döngüler
+    void noteVersionAccess(ArrayAccessExpr* access);
+    void noteResize(const std::string& reason);
+    void finishLoopVersioning();
+
+    // -----------------------------------------------------------------------
+    // Sayaçsız okuma ve yerinde ekleme (SemaRefcount.cpp)
+    //
+    // Deyim deyim: deyimde hiçbir liste, map ya da dizi elemanı
+    // bırakılamıyorsa elemandan okunan string için sayaç artırılmaz
+    // (ArrayAccessExpr::borrowed). `s = s + ...` yerinde eklemeye çevrilir
+    // (AssignmentStmt::appendInPlace). Kurallar dosyanın başında.
+    // -----------------------------------------------------------------------
+    struct RefcountUnit {
+        bool releases = false;                       // eleman bırakabilen bir işlem var
+        std::vector<ArrayAccessExpr*> reads;         // deyimdeki eleman okumaları
+        std::unordered_map<std::string, int> names;  // yerel isimlerin geçme sayısı
+        AssignmentStmt* append = nullptr;            // s = s + ... adayı
+    };
+    std::vector<RefcountUnit> refcountUnits;     // içinde bulunulan deyimler (iç içe)
+    void beginRefcountUnit();
+    void endRefcountUnit();
+    void noteElementRead(ArrayAccessExpr* access);
+    void noteName(const std::string& name);
+    void noteMayRelease();
+    void noteAppendCandidate(AssignmentStmt* node);
+    std::vector<LambdaExpr*> lambdas;            // programdaki bütün lambdalar
+    void markSequentialFunctions();
+
+    // -----------------------------------------------------------------------
     // Paralel döngü güvenliği (SemaParallel.cpp)
     //
     // `parallel for` gövdesinin yinelemeleri aynı anda çalışır. Derleyici,
@@ -240,6 +289,12 @@ private:
     //   5. Çağrılan fonksiyonlar paylaşılan veriyi değiştirmemelidir (globale,
     //      başvuruyla aldığı dizi/listeye yazmamalı). Bu, fonksiyonların
     //      etkileri toplanarak program sonunda denetlenir.
+    //   6. Birikim (kural 1 ve 2'nin istisnası): x = x + e, x = x - e,
+    //      x = min(x, e), x = max(x, e) — x döngü dışındaki yerel bir sayı
+    //      değişkeni ya da dizi/liste/matris elemanı (a[j] = a[j] + e, j
+    //      herhangi bir indeks). Yinelemelerin katkıları birleştirilir. Hedef
+    //      döngüde başka biçimde okunamaz ve yazılamaz; aynı hedefe hep aynı
+    //      işlemle (+/- ya da min ya da max) biriktirilir (bkz. SemaParallel.cpp).
     //
     // Kurallar bazı güvenli programları da reddeder; kabul edilen her program
     // ise yarışsızdır.
@@ -249,10 +304,16 @@ private:
         const ASTNode* at;
         unsigned iteratorMask; // döngü değişkeninin indeks olarak durduğu konumlar (bit i = i. indeks)
     };
+    struct Accumulation {
+        std::string name;                 // hedef değişken
+        const ASTNode* at;
+        AssignmentStmt::Accumulate kind;
+    };
     struct ParallelLoop {
         std::string iterator;
         int bodyDepth; // döngü değişkeninin kapsam sırası; daha küçük derinlik = döngü dışı
         std::vector<ParallelAccess> writes, reads;
+        std::vector<Accumulation> accumulations;
     };
     // Bir fonksiyonun (ya da lambdanın) etkileri: paralel döngüden ve
     // görevden çağrılmaya uygun olup olmadığı. "...Reason" alanları boşsa o
@@ -273,6 +334,9 @@ private:
             const ASTNode* at;
         };
         std::vector<IndirectCall> indirectCalls;  // fonksiyon değeri üzerinden çağrılar
+        // Bir listenin uzunluğunu ya da verisinin yerini değiştirebilir (push,
+        // pop, free, remove ya da dolaylı çağrı); bkz. döngü sürümleme.
+        std::string resizeReason;
     };
     struct ParallelCall {
         std::string callee;
@@ -297,6 +361,12 @@ private:
     void noteNestedWrite(Expression* target);
     void noteMutatingBuiltin(const ASTNode* at, const std::string& name);
     void noteMapWrite(const ASTNode* at);
+    // Birikim (kural 6): `node` paralel döngüde bir birikimse denetler ve
+    // true döner (deyimin olağan denetimi yapılmaz).
+    bool checkAccumulation(AssignmentStmt* node);
+    // Birikim denetlenirken hedefin kendisi (deyimde iki kez geçen x / a[j])
+    // olağan okuma-yazma kaydına girmez.
+    std::unordered_set<const ASTNode*> accumulationNodes;
     // to_json / from_json (SemaStruct.cpp)
     void checkJson(FunctionCallExpr* node, const SemType& expected);
     void noteCall(FunctionCallExpr* call);

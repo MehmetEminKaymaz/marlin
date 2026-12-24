@@ -37,7 +37,7 @@ char* marlin_rt_str_alloc(int64_t length, int64_t* string);
 
 // --- hata ---
 // "calisma zamani hatasi: <mesaj>" yazar ve programı 1 koduyla bitirir.
-void marlin_rt_panic(const char* format, ...);
+_Noreturn void marlin_rt_panic(const char* format, ...);
 
 // --- satır okuma (std.file ve std.io ortak kullanır) ---
 // Bir satır okur; satır sonu (\n ya da \r\n) sonuca dahil edilmez. Okunacak

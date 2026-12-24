@@ -110,6 +110,9 @@ class MLIRGenerator : public ASTVisitor {
     int         lambdaCounter      = 0;
     bool        usesGpu            = false;
     bool        usesTasks          = false;
+    // Üretilen koddaki string sayaç işlemleri atomik mi? Sıralı fonksiyonlarda
+    // (FunctionDecl::atomicRefcount) paralel döngü gövdesi dışında değil.
+    bool        atomicRefcount     = true;
     // Üretilmekte olan fonksiyon bir coroutine (async.func) mu? main mi?
     bool        emittingAsync      = false;
     bool        emittingMain       = false;
@@ -173,6 +176,7 @@ public:
     void visit(Identifier* node) override;
     void visit(ListLiteral* node) override;
     void visit(ArrayAccessExpr* node) override;
+    void visit(SliceExpr* node) override;
     void visit(FunctionCallExpr* node) override;
     void visit(MemberExpr* node) override;
     void visit(MarlExpr* node) override;
@@ -251,6 +255,10 @@ private:
     /// Eleman eleman matris ifadesini (a + b * 2, -a, tip dönüşümü ...) tek
     /// bir işlem olarak üretir.
     void emitMatrixElementwise(Expression* node);
+    /// `x = <eleman eleman ifade>`: x bu fonksiyonun sahip olduğu bir matris
+    /// değişkeniyse (`slot`) sonuç yeni belleğe değil x'in belleğine yazılır.
+    /// Uygulanamıyorsa (ifade eleman eleman değil, tipler farklı, GPU) false.
+    bool emitMatrixElementwiseInto(Expression* node, mlir::Value slot);
     std::unique_ptr<MatrixExprNode> planMatrixExpr(Expression* expr, MatrixExprPlan& plan);
     mlir::Value evalMatrixExpr(const MatrixExprNode& node, mlir::ValueRange elements,
                                mlir::Location loc);
@@ -296,6 +304,16 @@ private:
     /// devralır, başkasınınsa sayacını artırır.
     mlir::Value ownString(mlir::Value value, mlir::Location loc);
     mlir::Value ownHandle(mlir::Value value, const SemType& type, mlir::Location loc);
+    /// Değer bu deyimin geçici stringiyse kayıttan çıkarır (başvurusu artık
+    /// çağıranındır) ve true döner.
+    bool takeTemporary(mlir::Value value);
+    /// owned + tail: `owned`ın başvurusu devredilir; kimse tutmuyorsa tail
+    /// onun belleğine eklenir (marlin_str_append). Sonucun başvurusu çağıranındır.
+    mlir::Value appendString(mlir::Value owned, mlir::Value tail, mlir::Location loc);
+    /// s = s + a (+ b ...) — AssignmentStmt::appendInPlace.
+    void emitAppendInPlace(AssignmentStmt* node, mlir::Value storage);
+    /// Paralel döngüde birikim (x = x + e ...): memref.atomic_rmw.
+    void emitAccumulation(AssignmentStmt* node);
     /// Diziyi kopyalar. String dizisinde her elemanın sayacı artar;
     /// `releaseOld`: hedefin eski elemanları bırakılır (hedef başlatılmışsa).
     void copyArray(mlir::Value source, mlir::Value target, const SemType& type, bool releaseOld,
@@ -308,6 +326,13 @@ private:
 
     // --- Struct'lar ve struct listeleri (MLIRGeneratorStruct.cpp) ---
     using Values = llvm::SmallVector<mlir::Value, 8>;
+
+    // Sürümlenen döngünün hızlı gövdesi üretilirken: liste değişkeni → döngüden
+    // önce okunmuş sütun verileri (bkz. emitVersionedLoop).
+    std::unordered_map<std::string, Values> versionedData;
+    /// Erişim sürümlenmişse ve hızlı gövdedeysek listenin bütün sütunlarının
+    /// verisi; değilse nullptr.
+    const Values* versionedColumns(ArrayAccessExpr* access);
     /// Bileşik (struct ya da struct listesi) ifadeyi üretir; yapraklarının
     /// değerlerini tanım sırasıyla döndürür (her biri, o tipte bir ifadeyi
     /// emitExpr'in üreteceği biçimde). Bileşik olmayan ifadede tek değer döner.
@@ -325,7 +350,9 @@ private:
     /// yeni bir bellek).
     mlir::Value adoptElement(mlir::Value value, const SemType& type, int line, mlir::Location loc);
     /// Listede saklanan elemanın ifade olarak değeri (ödünç: bellek listenindir).
-    mlir::Value borrowElement(mlir::Value stored, const SemType& type, mlir::Location loc);
+    // `borrowed`: deyimde eleman bırakılamaz; sayaç artırılmaz (ArrayAccessExpr::borrowed).
+    mlir::Value borrowElement(mlir::Value stored, const SemType& type, mlir::Location loc,
+                              bool borrowed = false);
     void releaseElement(mlir::Value stored, const SemType& type, mlir::Location loc);
     /// liste[i] — elemanın [begin, begin + count) yaprakları.
     Values emitElement(ArrayAccessExpr* node, size_t begin, size_t count);
@@ -342,8 +369,11 @@ private:
     /// Yazılacak matris ve handle değerlerini sahiplenir (eskiler bırakılmadan önce).
     void adoptOwnedValues(Values& values, llvm::ArrayRef<SemType> types, int line, mlir::Location loc);
     /// Sütunların `index`teki elemanlarının yerine `values` yazılır.
+    /// `cellsAreData`: `cells` hücreler değil döngüden önce okunmuş veriler;
+    /// erişim denetimsizdir.
     void writeElement(const Values& cells, llvm::ArrayRef<SemType> types, mlir::Value index,
-                      const Values& values, int line, mlir::Location loc, bool checked);
+                      const Values& values, int line, mlir::Location loc, bool checked,
+                      bool cellsAreData = false);
     /// for p in liste — elemanı struct olan liste üzerinde; for k in m.
     void emitStructListLoop(ForCollectionStmt* node);
 
@@ -437,6 +467,10 @@ private:
     /// yinelemenin sonunda bırakılırlar.
     void emitLoopBody(BlockStmt* body, llvm::ArrayRef<Owned> iterators = {});
     void emitParallelFor(ForRangeStmt* node, mlir::Value start, mlir::Value end, mlir::Value step);
+    /// Aralık döngüsünün gövdesi (scf.for ya da cf blokları).
+    void emitCountedLoop(ForRangeStmt* node, mlir::Value start, mlir::Value end, mlir::Value step);
+    /// Döngü iki sürüm: denetimsiz hızlı ve denetimli (bkz. AST/SemaVersion.cpp).
+    void emitVersionedLoop(ForRangeStmt* node, mlir::Value start, mlir::Value end, mlir::Value step);
 };
 
 #endif // MLIRGENERATOR_H

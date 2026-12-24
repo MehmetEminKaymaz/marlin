@@ -1,0 +1,33 @@
+// Struct listesi: alan okuma / yazma, 1M parçacık x 50 adım.
+struct Parcacik {
+    float64 x;
+    float64 y;
+    float64 vx;
+    float64 vy;
+}
+
+func adim(list<Parcacik> p, float64 dt) -> void {
+    for i in 0 .. len(p) {
+        p[i].vy = p[i].vy - 9.81 * dt;
+        p[i].x = p[i].x + p[i].vx * dt;
+        p[i].y = p[i].y + p[i].vy * dt;
+        if p[i].y < 0.0 {
+            p[i].y = 0.0 - p[i].y;
+            p[i].vy = 0.0 - p[i].vy * 0.9;
+        }
+    }
+}
+
+func main() -> void {
+    int64 n = 1000000;
+    list<Parcacik> p = [];
+    for i in 0 .. n {
+        push(p, Parcacik(0.0, (i % 100) * 1.0, (i % 7) * 0.5, 0.0));
+    }
+    float64 once = time();
+    for k in 0 .. 50 { adim(p, 0.01); }
+    float64 sure = time() - once;
+    print("parcacik_ms", sure * 1000.0);
+    print("sagla", p[12345].x, p[12345].y, p[n - 1].vy);
+    free(p);
+}

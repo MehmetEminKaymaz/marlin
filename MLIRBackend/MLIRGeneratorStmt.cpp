@@ -122,8 +122,75 @@ void MLIRGenerator::declareDefault(const std::string& name, const SemType& type,
     scopeManager.declareVariable(name, storage);
 }
 
+// Paralel döngüde birikim (kurallar: AST/SemaParallel.cpp, "Birikim").
+//
+//   x = x + e        memref.atomic_rmw addf/addi %e, %x_yuvasi[]
+//   a[j] = a[j] - e  memref.atomic_rmw addf/addi (-%e), %a[%j]
+//   x = min(x, e)    memref.atomic_rmw minimumf / mins / minu
+//
+// Atomik işlem her yerde doğru sonucu verir. CPU'da paralel döngünün
+// birikimleri sonradan parçalara özel kopyalara çevrilir (bkz.
+// LLVMBackend/ParallelAccumulate.h); GPU'da atomik kalır.
+void MLIRGenerator::emitAccumulation(AssignmentStmt* node) {
+    using Kind = AssignmentStmt::Accumulate;
+    using mlir::arith::AtomicRMWKind;
+    auto loc = locOf(node);
+    mlir::OpBuilder& b = ctx.builder;
+    const SemType& type = node->target->type;
+    const bool isFloat = type.isFloat();
+
+    mlir::Value value = emitExpr(node->accumulateValue);
+    AtomicRMWKind kind = isFloat ? AtomicRMWKind::addf : AtomicRMWKind::addi;
+    switch (node->accumulate) {
+    case Kind::Sub:
+        value = isFloat ? b.create<mlir::arith::NegFOp>(loc, value).getResult()
+                        : b.create<mlir::arith::SubIOp>(
+                              loc, arithManager.buildIntConstant(0, value.getType(), loc), value)
+                              .getResult();
+        break;
+    case Kind::Min:
+        kind = isFloat ? AtomicRMWKind::minimumf : type.isSigned ? AtomicRMWKind::mins : AtomicRMWKind::minu;
+        break;
+    case Kind::Max:
+        kind = isFloat ? AtomicRMWKind::maximumf : type.isSigned ? AtomicRMWKind::maxs : AtomicRMWKind::maxu;
+        break;
+    default:
+        break;
+    }
+
+    if (auto* ident = dynamic_cast<Identifier*>(node->target.get())) {
+        mlir::Value slot = scopeManager.lookupVariable(ident->name);
+        b.create<mlir::memref::AtomicRMWOp>(loc, kind, value, slot, mlir::ValueRange());
+        flushTemporaries(loc);
+        return;
+    }
+
+    auto* access = static_cast<ArrayAccessExpr*>(node->target.get());
+    const SemType& containerType = access->target->type;
+    if (containerType.isMatrix()) {
+        mlir::Value buffer = emitMatrixBuffer(access->target.get());
+        llvm::SmallVector<mlir::Value, 4> indices;
+        for (auto& index : access->indices)
+            indices.push_back(toIndex(emitExpr(index.get()), index->type, loc));
+        matrixManager.accumulateElement(buffer, indices, value, kind, node->line, loc);
+    } else {
+        mlir::Value container = emitExpr(access->target.get());
+        mlir::Value index = toIndex(emitExpr(access->indices[0].get()), access->indices[0]->type, loc);
+        if (containerType.isList())
+            listManager.accumulateElement(container, index, value, kind, node->line, loc);
+        else
+            b.create<mlir::memref::AtomicRMWOp>(loc, kind, value, container, mlir::ValueRange(index));
+    }
+    flushTemporaries(loc);
+}
+
 void MLIRGenerator::visit(AssignmentStmt* node) {
     auto loc = locOf(node);
+
+    if (node->accumulate != AssignmentStmt::Accumulate::None) {
+        emitAccumulation(node);
+        return;
+    }
 
     if (auto* ident = dynamic_cast<Identifier*>(node->target.get()); ident && ident->type.isComposite()) {
         assignStruct(node, ident);
@@ -148,6 +215,20 @@ void MLIRGenerator::visit(AssignmentStmt* node) {
     if (dynamic_cast<MemberExpr*>(node->target.get()) || node->target->type.isComposite() ||
         (element && element->target->type.isList())) {
         assignElement(node);
+        return;
+    }
+
+    if (node->appendInPlace) {
+        auto* ident = static_cast<Identifier*>(node->target.get());
+        emitAppendInPlace(node, scopeManager.lookupVariable(ident->name));
+        flushTemporaries(loc);
+        return;
+    }
+
+    // x = x * 0.5 + b: sonuç x'in kendi belleğine yazılır, yeni matris ayrılmaz.
+    if (mlir::Value slot = ownedMatrixSlot(node->target.get());
+        slot && emitMatrixElementwiseInto(node->value.get(), slot)) {
+        flushTemporaries(loc);
         return;
     }
 
@@ -282,8 +363,16 @@ void MLIRGenerator::visit(ForRangeStmt* node) {
         emitParallelFor(node, start, end, step);
         return;
     }
+    if (!node->versionedLists.empty() && !ctx.onDevice) {
+        emitVersionedLoop(node, start, end, step);
+        return;
+    }
+    emitCountedLoop(node, start, end, step);
+}
 
-    cfManager.buildCountedLoop(loc, start, end, step, node->iterType.isSigned,
+void MLIRGenerator::emitCountedLoop(ForRangeStmt* node, mlir::Value start, mlir::Value end,
+                                    mlir::Value step) {
+    cfManager.buildCountedLoop(locOf(node), start, end, step, node->iterType.isSigned,
         /*structured=*/!node->needsCFG, node->hasContinue,
         [&](mlir::Value iv) {
             scopeManager.pushScope();
@@ -291,6 +380,55 @@ void MLIRGenerator::visit(ForRangeStmt* node) {
             emitLoopBody(node->body.get());
             scopeManager.popScope();
         });
+}
+
+// Döngü sürümleme (kurallar ve gerekçe: AST/SemaVersion.cpp)
+//
+//   veri_l = l'nin verisi                     (her liste için bir kez)
+//   if bitiş <= başlangıç || (başlangıç >= 0 && bitiş <= len(l) ...)
+//       döngü: l[i] → veri_l[i], denetimsiz
+//   else
+//       döngü: bugünkü gibi
+//
+// Karşılaştırmalar index tipinde, döngü değişkeninin işaretiyle yapılır;
+// gövdedeki indeks de aynı dönüşümle (toIndex) elde edilir.
+void MLIRGenerator::emitVersionedLoop(ForRangeStmt* node, mlir::Value start, mlir::Value end,
+                                      mlir::Value step) {
+    auto loc = locOf(node);
+    const SemType& iterType = node->iterType;
+    const bool isSigned = iterType.isSigned;
+    mlir::OpBuilder& b = ctx.builder;
+    using Pred = mlir::arith::CmpIPredicate;
+
+    mlir::Value first = toIndex(start, iterType, loc);
+    mlir::Value last = toIndex(end, iterType, loc);
+    mlir::Value fast = b.create<mlir::arith::CmpIOp>(loc, isSigned ? Pred::sle : Pred::ule, last, first);
+    mlir::Value inRange = isSigned
+        ? b.create<mlir::arith::CmpIOp>(loc, Pred::sge, first,
+                                        b.create<mlir::arith::ConstantIndexOp>(loc, 0)).getResult()
+        : b.create<mlir::arith::ConstantIntOp>(loc, 1, 1).getResult();
+
+    std::unordered_map<std::string, Values> hoisted;
+    for (Identifier* list : node->versionedLists) {
+        Values data;
+        for (mlir::Value cell : emitLeaves(list)) data.push_back(listManager.loadData(cell, loc));
+        // Struct listesinin sütunları hep aynı uzunluktadır.
+        mlir::Value length = b.create<mlir::memref::DimOp>(loc, data.front(), 0);
+        inRange = b.create<mlir::arith::AndIOp>(
+            loc, inRange, b.create<mlir::arith::CmpIOp>(loc, isSigned ? Pred::sle : Pred::ule, last, length));
+        hoisted.emplace(list->name, std::move(data));
+    }
+    fast = b.create<mlir::arith::OrIOp>(loc, fast, inRange);
+    flushTemporaries(loc);
+
+    cfManager.buildIf(loc, fast, /*structured=*/true,
+        [&] {
+            std::unordered_map<std::string, Values> saved = versionedData;
+            for (auto& [name, data] : hoisted) versionedData[name] = data;
+            emitCountedLoop(node, start, end, step);
+            versionedData = std::move(saved);
+        },
+        [&] { emitCountedLoop(node, start, end, step); });
 }
 
 // parallel for i in start .. end step s
@@ -310,6 +448,10 @@ void MLIRGenerator::emitParallelFor(ForRangeStmt* node, mlir::Value start, mlir:
         [&](mlir::Value index) {
             const bool savedInKernel = ctx.inKernel;
             ctx.inKernel = onDevice;
+            // Yinelemeler aynı anda çalışır: aynı stringin sayacını birlikte
+            // değiştirebilirler (bkz. AST/SemaRefcount.cpp).
+            const bool savedAtomic = atomicRefcount;
+            atomicRefcount = true;
             // Gövdenin yığıt tahsisleri fonksiyon girişine DEĞİL buraya, her
             // yinelemeye özel bloğa yapılır: iş parçacıkları yerel
             // değişkenleri paylaşmamalı.
@@ -332,6 +474,7 @@ void MLIRGenerator::emitParallelFor(ForRangeStmt* node, mlir::Value start, mlir:
             ctx.heapLocals = savedHeapLocals;
             ctx.allocaBlock = savedAllocaBlock;
             ctx.inKernel = savedInKernel;
+            atomicRefcount = savedAtomic;
         });
 }
 

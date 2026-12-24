@@ -1,0 +1,31 @@
+// Eratosthenes eleği: tamsayı listesi, iç içe döngü, sınır denetimi. 20M x 3.
+func elek(int64 n) -> int64 {
+    list<int> asal = [];
+    for i in 0 .. n + 1 { push(asal, 1); }
+    asal[0] = 0;
+    asal[1] = 0;
+    int64 i = 2;
+    while i * i <= n {
+        if asal[i] == 1 {
+            int64 j = i * i;
+            while j <= n {
+                asal[j] = 0;
+                j = j + i;
+            }
+        }
+        i = i + 1;
+    }
+    int64 say = 0;
+    for k in 0 .. n + 1 { say = say + asal[k]; }
+    free(asal);
+    return say;
+}
+
+func main() -> void {
+    float64 once = time();
+    int64 s = 0;
+    for k in 0 .. 3 { s = s + elek(20000000); }
+    float64 sure = time() - once;
+    print("elek_ms", sure * 1000.0);
+    print("sagla", s);
+}

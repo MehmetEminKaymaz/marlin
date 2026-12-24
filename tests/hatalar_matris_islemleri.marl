@@ -1,0 +1,40 @@
+// İndirgeme, dilim ve dönüşüm yerleşiklerinin hatalı kullanımı.
+// error: 'sum' boyut numarasi olarak sabit bir tamsayi bekler
+// error: matrix<float64> icin boyut numarasi 0 ile 1 arasinda olmali
+// error: tek boyutlu matriste boyut verilmez: max(v)
+// error: 'argmin(m)' tek boyutlu matris bekler (bulunan: matrix<float64>)
+// error: 'mean' 1 ya da 2 arguman bekler (verilen: 3)
+// error: matrix<float64> dilimi her boyut icin bir oge bekler (2; verilen: 1)
+// error: dilim (a:b) yalnizca matrislerde kullanilabilir (bulunan: list<int>)
+// error: dilim sinirlari ve indeksleri tamsayi olmali (bulunan: float64)
+// error: 'to_list' tek boyutlu matris bekler (bulunan: matrix<float64>)
+// error: 'to_matrix' sayi listesi bekler (bulunan: list<string>)
+// error: 'reshape' boyut olarak tamsayi bekler (bulunan: float64)
+// error: @GPU fonksiyonda 'to_list' kullanilamaz
+// error: matrislerle yalnizca + - * / kullanilabilir
+@GPU
+func g(matrix<float64, 1> v) -> int {
+    list<float64> l = to_list(v);
+    return 0;
+}
+
+func main() -> void {
+    matrix<float64> m = zeros(2, 3);
+    matrix<float64, 1> v = zeros(3);
+    int k = 0;
+    print(sum(sum(m, k)));
+    print(sum(sum(m, 2)));
+    print(max(v, 0));
+    print(argmin(m));
+    print(mean(m, 0, 1));
+    print(sum(m[0:1]));
+    list<int> l = [1, 2, 3];
+    print(len(l[0:1]));
+    print(sum(m[0.5:, :]));
+    list<float64> lf = to_list(m);
+    list<string> ls = ["a"];
+    print(sum(to_matrix(ls)));
+    print(sum(reshape(m, 1.5, 4)));
+    print(m < v);
+    free(l);
+}

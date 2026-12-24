@@ -5,11 +5,20 @@
 #include "../runtime/gpu_package.h"
 #include "NestedParallel.h"
 #include "ParallelMatmul.h"
+#include "ListRealloc.h"
+#include "BoundsCheckElim.h"
+#include "DynamicParallelFor.h"
+#include "ParallelAccumulate.h"
+#include "ParallelElementwise.h"
+#include "ReproducibleSum.h"
+#include "RuntimeInline.h"
+#include "VectorToLLVM.h"
 
 #include "llvm/IR/IRBuilder.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/AsyncToLLVM/AsyncToLLVM.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Async/Passes.h"
 #include "mlir/Conversion/ComplexToLLVM/ComplexToLLVM.h"
@@ -34,6 +43,8 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/GPU/Transforms/Passes.h"
 #include "mlir/Dialect/Linalg/Passes.h"
 #include "mlir/Dialect/Linalg/Transforms/BufferizableOpInterfaceImpl.h"
@@ -196,6 +207,39 @@ static void bindTaskBridges(mlir::ModuleOp module) {
 // içindeki PTX'e döner), yeni ptxas sürümleri de eski mimarileri bırakır
 // (CUDA 13'te sm_50 yok). PTX ile ptxas gerekmez ve aynı program her kuşak
 // kartta çalışır; ölçümde fatbin'le arada hız farkı yoktur.
+
+// NVIDIA HEDEFİ
+//
+// Çekirdekler sm_50 (Maxwell, 2014) için üretilir; PTX'i sürücü her yeni
+// kartın makine koduna çevirir. Bir istisna: float64 atomik toplama
+// (`parallel for`da birikim, ör. toplam = toplam + x[i] ya da
+// merkez[j, t] = merkez[j, t] + x[i, t]) sm_60'ta (Pascal, 2016) tek
+// komuttur (red.global.add.f64); sm_50'de karşılaştır-değiştir döngüsüyle
+// taklit edilir ve çok iş parçacığı aynı adrese biriktirince bu döngü
+// yüzlerce kat yavaşlar (k-means'in merkez güncellemesi: 20 turda ~13 s).
+// Böyle modüller sm_60 için üretilir ve çağrılarına MARLIN_GPU_NEEDS_SM60
+// yazılır: eski kartta çalışma zamanı onları CUDA'da çalıştırmaz (Vulkan'ı ya
+// da CPU'yu dener).
+static bool usesFloat64AtomicAdd(mlir::gpu::GPUModuleOp module) {
+    bool found = false;
+    module.walk([&](mlir::memref::AtomicRMWOp update) {
+        if (update.getKind() == mlir::arith::AtomicRMWKind::addf && update.getType().isF64()) found = true;
+    });
+    return found;
+}
+
+static void attachNvvmTargets(mlir::ModuleOp module, GpuPackages& packages) {
+    mlir::MLIRContext* context = module.getContext();
+    context->getOrLoadDialect<mlir::NVVM::NVVMDialect>();
+    for (auto gpuModule : module.getOps<mlir::gpu::GPUModuleOp>()) {
+        const bool sm60 = usesFloat64AtomicAdd(gpuModule);
+        if (sm60) packages[gpuModule.getName().str()].requirements |= MARLIN_GPU_NEEDS_SM60;
+        auto target = mlir::NVVM::NVVMTargetAttr::get(context, /*optLevel=*/2, "nvptx64-nvidia-cuda",
+                                                      sm60 ? "sm_60" : "sm_50", "+ptx60");
+        gpuModule.setTargetsAttr(mlir::ArrayAttr::get(context, {target}));
+    }
+}
+
 GpuToolchain findGpuToolchain() {
     GpuToolchain result;
     const std::string toolkit = mlir::NVVM::getCUDAToolkitPath().str();
@@ -212,6 +256,100 @@ GpuToolchain findGpuToolchain() {
     result.cuda = true;
     result.toolkit = toolkit;
     return result;
+}
+
+// BELLEK ERİŞİMLERİNİN SINIFI (TBAA)
+//
+// LLVM, iki bellek erişiminin aynı yeri gösterip gösteremeyeceğini bilmezse
+// en kötüsünü varsayar. Listede bunun bedeli büyüktür: liste bir "hücre"dir,
+// hücrede verinin adresi ve uzunluk (memref tanımlayıcısı) durur (bkz.
+// MLIRListManager.h). Döngüde bir elemana yazmak LLVM'e göre hücreyi de
+// değiştirmiş olabilir; adres ve uzunluk her turda yeniden okunur, sınır
+// denetimi döngüden çıkarılamaz, döngü vektörleşmez:
+//
+//   for i in 0 .. len(y) { y[i] = a * x[i] + y[i]; }
+//
+// Marlin'de bir bellek bölgesi ya hep tanımlayıcı (hücreler, matris ve liste
+// değişkenleri, listesi/matrisi tutan sütunlar) ya hep eleman verisi olarak
+// erişilir; memref'in eleman tipi değişmez. Erişimler iki sınıfa ayrılır ve
+// LLVM'e bu iki sınıfın birbirini hiçbir zaman göstermediği TBAA ile söylenir:
+//
+//   tanımlayıcı  memref tanımlayıcısı biçimindeki yapı ({ptr, ptr, i64, ...})
+//                okuyan / yazan erişimler
+//   veri         memref'in veri adresinden (tanımlayıcının 1. alanı) türeyen
+//                adrese skaler ya da vektör erişimler (memref.load / store,
+//                vector.load / store)
+//
+// İkisine de uymayan erişimler (ör. GPU argüman paketleri) işaretlenmez; LLVM
+// onları her şeyle çakışabilir sayar. (LLVM bir yapı okumasını alanlarına
+// bölerken işareti alanlara da taşır.)
+static bool isMemRefDescriptor(mlir::Type type) {
+    auto structType = mlir::dyn_cast<mlir::LLVM::LLVMStructType>(type);
+    if (!structType || structType.isOpaque()) return false;
+    llvm::ArrayRef<mlir::Type> body = structType.getBody();
+    return body.size() >= 3 && mlir::isa<mlir::LLVM::LLVMPointerType>(body[0]) &&
+           mlir::isa<mlir::LLVM::LLVMPointerType>(body[1]) && body[2].isInteger(64);
+}
+
+// Adres, skaler elemanlı bir memref'in veri adresinden (GEP'lerle) mi türüyor?
+// (Elemanı yapı olan bir belleğin alanına erişim veri sayılmaz.)
+static bool addressesMemRefData(mlir::Value address) {
+    while (auto gep = address.getDefiningOp<mlir::LLVM::GEPOp>()) {
+        if (mlir::isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(gep.getElemType()))
+            return false;
+        address = gep.getBase();
+    }
+    auto extract = address.getDefiningOp<mlir::LLVM::ExtractValueOp>();
+    return extract && extract.getPosition().size() == 1 && extract.getPosition()[0] == 1 &&
+           isMemRefDescriptor(extract.getContainer().getType());
+}
+
+static void tagMemoryAccesses(mlir::ModuleOp module) {
+    mlir::MLIRContext* context = module.getContext();
+    auto root = mlir::LLVM::TBAARootAttr::get(context, mlir::StringAttr::get(context, "Marlin TBAA"));
+    auto typeNode = [&](llvm::StringRef name) {
+        return mlir::LLVM::TBAATypeDescriptorAttr::get(
+            context, name, {mlir::LLVM::TBAAMemberAttr::get(root, 0)});
+    };
+    auto tagOf = [&](mlir::LLVM::TBAATypeDescriptorAttr type) {
+        return mlir::ArrayAttr::get(context, {mlir::LLVM::TBAATagAttr::get(type, type, 0)});
+    };
+    const mlir::ArrayAttr descriptorTag = tagOf(typeNode("marlin memref tanimlayicisi"));
+    const mlir::ArrayAttr dataTag = tagOf(typeNode("marlin eleman verisi"));
+
+    auto classify = [&](mlir::Type accessType, mlir::Value address) -> mlir::ArrayAttr {
+        if (isMemRefDescriptor(accessType)) return descriptorTag;
+        if (mlir::isa<mlir::LLVM::LLVMStructType, mlir::LLVM::LLVMArrayType>(accessType)) return {};
+        if (addressesMemRefData(address)) return dataTag;
+        return {};
+    };
+    // Yalnızca CPU fonksiyonları (gpu.module içindekiler ayrı derlenir).
+    for (auto function : module.getOps<mlir::LLVM::LLVMFuncOp>()) {
+        function.walk([&](mlir::Operation* op) {
+            if (auto load = mlir::dyn_cast<mlir::LLVM::LoadOp>(op)) {
+                if (mlir::ArrayAttr tag = classify(load.getType(), load.getAddr())) load.setTBAATags(tag);
+            } else if (auto store = mlir::dyn_cast<mlir::LLVM::StoreOp>(op)) {
+                if (mlir::ArrayAttr tag = classify(store.getValue().getType(), store.getAddr()))
+                    store.setTBAATags(tag);
+            }
+        });
+    }
+}
+
+// Kullanıcının yazdığı her ondalıklı işleme (arith ve math dialect'leri)
+// bayraklar eklenir; LLVM'e indirilirken aynı adlı LLVM bayraklarına dönüşürler.
+// En önemli etkisi `reassoc`: `t = t + l[i]` gibi bir indirgeme döngüsü,
+// toplama sırası değişebildiği için vektörleşir. `nnan` / `ninf` eklenmez:
+// NaN ve sonsuzlukla ilgili denetimler (x != x ...) olduğu gibi çalışır.
+void relaxFloatingPoint(mlir::ModuleOp module) {
+    using mlir::arith::FastMathFlags;
+    const FastMathFlags relaxed = FastMathFlags::reassoc | FastMathFlags::contract |
+                                  FastMathFlags::nsz | FastMathFlags::arcp | FastMathFlags::afn;
+    module.walk([&](mlir::arith::ArithFastMathInterface op) {
+        FastMathFlags flags = op.getFastMathFlagsAttr().getValue() | relaxed;
+        op->setAttr(op.getFastMathAttrName(),
+                    mlir::arith::FastMathFlagsAttr::get(module.getContext(), flags));
+    });
 }
 
 bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool stopAfterGpuSplit) {
@@ -235,6 +373,10 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     //    Tensor seviyesinde çalışacak dönüşümler (döşeme, füzyon ...) bu
     //    adımdan ÖNCE eklenmelidir.
     pm.addPass(mlir::bufferization::createOneShotBufferizePass());
+    //    Döngü sınırından belli olan matris indeks denetimleri kaldırılır
+    //    (for i in 0 .. rows(x) içinde x[i, ...]; bkz. BoundsCheckElim.h).
+    //    Tensor'lar belleğe yerleştikten sonra: boyutlar artık memref.dim.
+    pm.addPass(createBoundsCheckElimPass());
 
     // G1 — linalg işlemleri hâlâ dururken çalışmalı: @GPU fonksiyonlardakiler
     //      paralel döngüye, oradan GPU çekirdeğine çevrilir.
@@ -242,10 +384,19 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
 
     // B) CPU'daki linalg işlemleri → döngüler.
     //    Matris çarpımı döşemeli, vektörlü bir paralel döngüye açılır ve
-    //    aşağıda (C) çekirdeklere dağıtılır (bkz. ParallelMatmul.h); kalanlar (eleman eleman işlemler,
-    //    fill ...) sıralı scf.for döngüleri olur.
+    //    aşağıda (C) çekirdeklere dağıtılır (bkz. ParallelMatmul.h). Eleman
+    //    eleman işlemler ve fill de parçalı paralel döngü olur (bkz.
+    //    ParallelElementwise.h). sum() sabit sıralı, bloklu bir toplama
+    //    açılır; bloklar da paralel hesaplanır (bkz. ReproducibleSum.h).
+    //    Kalanlar (transpose ...) sıralı scf.for döngüleri olur.
     pm.addPass(createParallelMatmulPass());
+    pm.addPass(createParallelElementwisePass());
+    pm.addPass(createReproducibleSumPass());
     pm.addPass(mlir::createConvertLinalgToLoopsPass());
+    //    Paralel döngülerdeki birikimler (x = x + e ...) parçalara özel
+    //    kopyalara çevrilir; kopyalar döngüden sonra sabit sırayla birleşir
+    //    (bkz. ParallelAccumulate.h). @GPU fonksiyonlarda atomik kalırlar.
+    pm.addPass(createParallelAccumulatePass());
 
     // G2
     if (usesGpu) {
@@ -265,21 +416,25 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     GpuPackages gpuPackages;
     if (usesGpu) {
         gpuPackages = buildGpuPackages(module, /*noCuda=*/!cuda);
+        // Modüllerin hangi NVIDIA kuşağı için derleneceği (G6 bunu okur).
+        if (cuda) attachNvvmTargets(module, gpuPackages);
         resolveGpuRequirements(module, gpuPackages, cuda ? 0u : MARLIN_GPU_NO_CUDA);
         if (!cuda) packGpuBinaries(module, gpuPackages);
     }
     pm.clear();
 
     // C) Paralel döngüler (scf.parallel) → iş parçacıkları.
-    //    async-parallel-for, yineleme aralığını parçalara böler ve her parçayı
-    //    bir görev olarak iş parçacığı havuzuna verir; sonraki pass'ler bu
-    //    görevleri çalışma zamanı çağrılarına ve LLVM coroutine'lerine indirir.
+    //    Yineleme aralığı iş parçacığı sayısının 16 katı bloğa bölünür;
+    //    iş parçacığı sayısı kadar görev açılır ve her görev sıradaki bloğu
+    //    ortak bir sayaçtan alır (dinamik dağıtım, bkz. DynamicParallelFor.h;
+    //    MLIR'in async-parallel-for'unun değiştirilmiş kopyası). Sonraki
+    //    pass'ler görevleri çalışma zamanı çağrılarına ve LLVM
+    //    coroutine'lerine indirir.
     //    (@GPU fonksiyonlardaki paralel döngüler G1'de GPU'ya ayrıldı; buraya
     //    yalnızca CPU'dakiler gelir.)
     //
     //    Ayarlar:
-    //      * İş parçacığı sayısı çalışırken makineden öğrenilir (-1); pass'in
-    //        varsayılanı sabit 8'dir.
+    //      * İş parçacığı sayısı çalışırken makineden öğrenilir (-1).
     //      * En küçük parça 1 yinelemedir. Pass'in varsayılanı 1000'dir; o
     //        durumda 1000 yinelemeden kısa döngüler hiç bölünmez ve tek iş
     //        parçacığında çalışır. Kullanıcı `parallel` yazdıysa, yineleme
@@ -288,18 +443,18 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     //    paralel döngüler çalışırken sıralı olur; aksi halde havuz işçileri
     //    birbirini bekleyip kilitlenir (bkz. NestedParallel.h).
     pm.addPass(createNestedParallelPass());
-    pm.addPass(mlir::createAsyncParallelForPass(/*asyncDispatch=*/true,
-                                                /*numWorkerThreads=*/-1,
-                                                /*minTaskSize=*/1));
+    pm.addPass(createDynamicParallelForPass(/*numWorkerThreads=*/-1, /*minTaskSize=*/1));
     // Yukarıdaki pass'in ürettiği yardımcı işlemleri (tavana bölme, affine
     // ifadeler) temel işlemlere açar.
     pm.addPass(mlir::arith::createArithExpandOpsPass());
     pm.addPass(mlir::createLowerAffinePass());
 
     // 0) Listelerin kullandığı üst seviye memref işlemleri daha basit olanlara
-    //    açılır: realloc → "yeni yer ayır, kopyala, eskiyi bırak"; görünüm
+    //    açılır: listelerin realloc'u → C'nin realloc'u (bkz. ListRealloc.h),
+    //    kalanlar → "yeni yer ayır, kopyala, eskiyi bırak"; görünüm
     //    değiştiren işlemler → açık adres hesabı. Realloc açılımı scf.if
     //    ürettiği için scf dönüşümünden önce gelmelidir.
+    pm.addPass(createListReallocPass());
     pm.addPass(mlir::memref::createExpandReallocPass());
     pm.addPass(mlir::memref::createExpandStridedMetadataPass());
     // Adres hesabı affine ifadeler olarak üretilir; onlar da açılır.
@@ -339,8 +494,6 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
         pm.addNestedPass<mlir::gpu::GPUModuleOp>(mlir::createStripDebugInfoPass());
         pm.addNestedPass<mlir::gpu::GPUModuleOp>(mlir::createConvertGpuOpsToNVVMOps());
         pm.addNestedPass<mlir::gpu::GPUModuleOp>(mlir::createReconcileUnrealizedCastsPass());
-        // Modüllerin hangi GPU için derleneceği (G6 bunu okur).
-        pm.addPass(mlir::createGpuNVVMAttachTarget());
     }
 
     // 3) Matematik. Önce LLVM'de doğrudan karşılığı (intrinsic) olanlar
@@ -353,7 +506,10 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     // 4) Kalan dialect'ler → llvm dialect'i.
     //    Vektör işlemleri (CPU'daki matris çarpımı çekirdeği) memref'lerden
     //    önce çevrilmeli: vektör yükleme/yazma memref'in adres bilgisini okur.
-    pm.addPass(mlir::createConvertVectorToLLVMPass());
+    //    Upstream convert-vector-to-llvm yerine, özdeş blokları birleştirmeyen
+    //    kopyası kullanılır (yerel değişkenler yazmaca alınabilsin diye; bkz.
+    //    VectorToLLVM.h).
+    pm.addPass(createVectorToLLVMPass());
     pm.addPass(mlir::createFinalizeMemRefToLLVMConversionPass()); // memref → ptr + GEP
     pm.addPass(mlir::createArithToLLVMConversionPass());
     pm.addPass(mlir::createConvertFuncToLLVMPass());
@@ -379,7 +535,12 @@ bool lowerToLLVMDialect(mlir::ModuleOp module, const GpuToolchain* gpu, bool sto
     //    (builtin.unrealized_conversion_cast) temizler.
     mlir::PassManager reconcile(module->getName());
     reconcile.addPass(mlir::createReconcileUnrealizedCastsPass());
-    return mlir::succeeded(reconcile.run(module));
+    if (mlir::failed(reconcile.run(module))) return false;
+
+    // 7) Bellek erişimlerinin sınıfı (tanımlayıcı / eleman verisi), LLVM'in
+    //    takma ad analizi için.
+    tagMemoryAccesses(module);
+    return true;
 }
 
 // Giriş noktası. Kullanıcının `main`i iki durumda sarmalanır; fonksiyon
@@ -418,6 +579,42 @@ static void wrapMain(llvm::Module& module, bool exitThroughRuntime) {
     builder.CreateRet(code);
 }
 
+// OPTİMİZASYON İÇİN DİL BİLGİSİ
+//
+// LLVM, Marlin'in bildiği bazı şeyleri IR'dan çıkaramaz; burada fonksiyonlara
+// ve bağlanma türlerine yazılır:
+//
+//   * Çalışma zamanı hata fonksiyonları (marlin_panic_*) geri dönmez (mesajı
+//     yazıp süreci kapatır) ve nadiren çağrılır: noreturn + cold. Bu
+//     bilinmezse LLVM sınır denetiminden sonra döngünün devam edebileceğini
+//     varsayar: listenin uzunluğunu ve veri adresini her turda yeniden okur,
+//     denetimi döngü dışına taşıyamaz, döngüyü vektörleştiremez. noreturn
+//     ile denetim çoğu döngüde tümüyle kalkar ya da döngü dışına çıkar.
+//   * Marlin'de istisna (exception) yoktur; çalışma zamanı da C'dir. Hiçbir
+//     fonksiyon yığını istisnayla açmaz: nounwind.
+//   * Program bütün modülleriyle tek bir LLVM modülüdür ve dışarıdan
+//     yalnızca `main` çağrılır. Diğer tanımlar internal olur: kullanılmayanlar
+//     silinir, tek yerden çağrılanlar içselleştirilir, sabit argümanlar
+//     fonksiyonun içine yayılır (IPSCCP), kullanılmayan argümanlar düşer.
+//     (Fonksiyon değerleri adresle taşındığı için bundan etkilenmez.)
+static void annotateForOptimization(llvm::Module& module) {
+    for (llvm::Function& function : module) {
+        if (function.isIntrinsic()) continue;
+        function.setDoesNotThrow();
+        if (function.getName().starts_with("marlin_panic_")) {
+            function.setDoesNotReturn();
+            function.addFnAttr(llvm::Attribute::Cold);
+        }
+        if (!function.isDeclaration() && function.getName() != "main" && !function.hasLocalLinkage())
+            function.setLinkage(llvm::GlobalValue::InternalLinkage);
+    }
+    for (llvm::GlobalVariable& global : module.globals()) {
+        if (global.isDeclaration() || global.hasLocalLinkage() || global.hasAppendingLinkage()) continue;
+        if (global.getName().starts_with("llvm.")) continue;
+        global.setLinkage(llvm::GlobalValue::InternalLinkage);
+    }
+}
+
 std::unique_ptr<llvm::Module> translateToLLVMIR(mlir::ModuleOp module,
                                                 llvm::LLVMContext& llvmContext,
                                                 bool usesTasks) {
@@ -426,6 +623,8 @@ std::unique_ptr<llvm::Module> translateToLLVMIR(mlir::ModuleOp module,
     if (!llvmModule) return nullptr;
 
     wrapMain(*llvmModule, usesTasks);
+    inlineRuntime(*llvmModule);
+    annotateForOptimization(*llvmModule);
     return llvmModule;
 }
 

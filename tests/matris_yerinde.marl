@@ -1,0 +1,88 @@
+// output: 0.5625 0.5625
+// output: 4 6
+// output: 8 10
+// output: 2 5
+// output: 5 8
+// output: -27 -45
+// output: -45 -81
+// output: 4 40
+// output: 22 20
+// output: 2 3 18
+// output: -3
+// output: 3 6
+// output: 30.5
+// output: 54.0
+// output: 16.0
+// output: 16000.0
+// Atamada sonuç, değişkenin kendi belleğine yazılır (x = x * 0.5 + b; yeni
+// matris ayrılmaz). Sonuçlar ve değer semantiği değişmemeli.
+
+// Parametrenin yerel kopyası yerinde değişir; çağıranınki değişmez.
+func ikiKat(matrix<int> p) -> matrix<int> {
+    matrix<int> q = p;
+    q = q * 2;
+    return q;
+}
+
+func main() -> void {
+    // Değişken kendi girdisi: her eleman yazılmadan önce okunur
+    matrix<float64> x = fill(3, 3, 1.0);
+    matrix<float64> b = fill(3, 3, 0.25);
+    for k in 0 .. 3 { x = x * 0.5 + b; }
+    print(x[0, 0], x[2, 2]);
+
+    // Skaler değişkenin kendisinden: hepsi ESKİ m[0, 0] ile çarpılır
+    matrix<int> m = [[2, 3], [4, 5]];
+    m = m * m[0, 0];
+    print(m);
+
+    // Eleman eleman olmayan girdiler (transpose, matmul) önce hesaplanır
+    matrix<int> t = [[1, 2], [3, 4]];
+    t = t + transpose(t);
+    print(t);
+    t = t - matmul(t, t);
+    print(t);
+
+    // Değer semantiği: kopya etkilenmez
+    matrix<int> a = [[1, 2], [3, 4]];
+    matrix<int> c = a;
+    a = a * 10;
+    print(c[1, 1], a[1, 1]);
+    c = a + c;
+    print(c[0, 1], a[0, 1]);
+
+    // Hedefin şekli farklı: yeni bellek ayrılır, eskisi bırakılır
+    matrix<int> y = fill(2, 2, 0);
+    matrix<int> z = [[1, 2, 3], [4, 5, 6]];
+    y = z * 3;
+    print(rows(y), cols(y), y[1, 2]);
+    y = -z;
+    print(y[0, 2]);
+
+    matrix<int> p = [[1, 1], [2, 3]];
+    matrix<int> r = ikiKat(p);
+    print(p[1, 1], r[1, 1]);
+
+    // Eleman tipi farklı girdi (int matris, float64 hedef)
+    matrix<float64> g = fill(2, 2, 0.5);
+    g = g + a;
+    print(g[1, 0]);
+
+    // Döngü gövdesinde tanımlı değişken
+    float64 s = 0.0;
+    for i in 0 .. 4 {
+        matrix<float64> u = x * 0.0;
+        u = u + i;
+        s = s + sum(u);
+    }
+    print(s);
+
+    // Üç boyut
+    matrix<float64, 3> w = ones(2, 2, 2);
+    w = w * 3 - 1;
+    print(sum(w));
+
+    matrix<float64> acc = zeros(4, 4);
+    for i in 0 .. 1000 { acc = acc + 1.0; }
+    print(sum(acc));
+}

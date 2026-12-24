@@ -55,6 +55,9 @@ public:
     mlir::Value create(mlir::Type elementType, llvm::ArrayRef<mlir::Value> elements,
                        mlir::Location loc);
 
+    /// `length` elemanlı (değerleri belirsiz) yeni bir liste; elemanları
+    /// loadData + storeAt ile doldurulur.
+    mlir::Value createWithLength(mlir::Type elementType, mlir::Value length, mlir::Location loc);
     /// Eleman sayısı (index tipinde).
     mlir::Value length(mlir::Value list, mlir::Location loc);
 
@@ -66,6 +69,10 @@ public:
                             bool checked = true);
     void storeElement(mlir::Value list, mlir::Value index, mlir::Value value, int line,
                       mlir::Location loc, bool checked = true);
+    /// liste[index] ⊕= value, atomik (paralel döngüde birikim; bkz.
+    /// AST/SemaParallel.cpp). İndeks denetlenir.
+    void accumulateElement(mlir::Value list, mlir::Value index, mlir::Value value,
+                           mlir::arith::AtomicRMWKind kind, int line, mlir::Location loc);
 
     void push(mlir::Value list, mlir::Value value, mlir::Location loc);
     /// Son elemanı çıkarıp döndürür; liste boşsa program hata mesajıyla durur.
@@ -76,8 +83,15 @@ public:
     /// kendi belleği varsa onu bırakmak çağıranın işidir.
     void removeAt(mlir::Value list, mlir::Value index, mlir::Location loc);
 
-private:
+    /// Hücredeki veri (memref<? x T>; boyutu listenin uzunluğu). Uzunluğu
+    /// değişmeyen bir döngüden önce bir kez okunup loadAt / storeAt ile
+    /// kullanılabilir (bkz. döngü sürümleme, AST/SemaVersion.cpp).
     mlir::Value loadData(mlir::Value list, mlir::Location loc);
+    /// data[index], denetimsiz: çağıran indeksin sınır içinde olduğunu bilir.
+    mlir::Value loadAt(mlir::Value data, mlir::Value index, mlir::Location loc);
+    void storeAt(mlir::Value data, mlir::Value index, mlir::Value value, mlir::Location loc);
+
+private:
     /// `data` ile aynı belleğe bakan, `newLength` elemanlı görünüm.
     mlir::Value resized(mlir::Value data, mlir::Value newLength, mlir::Location loc);
     void checkIndex(mlir::Value index, mlir::Value length, int line, mlir::Location loc);
