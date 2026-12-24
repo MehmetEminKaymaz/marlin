@@ -168,9 +168,58 @@ void marlin_print_char(int32_t value) { putchar(value); }
 // gösterimle `buffer`a yazar (0.1 → "0.1", 1/3 → "0.3333333333333333"). Tam
 // sayı değerli sonuçlara ".0" eklenir ki tamsayıdan ayırt edilebilsin.
 #define FLOAT_TEXT_MAX 48
+//
+// En kısa gösterim en fazla 15 (float: 6) basamaksa, değerin 15 (6) basamağa
+// yuvarlanmışı tam o gösterimdir (%g sondaki sıfırları atar): normal sayıların
+// göreli hatası (2^-53; float: 2^-24) o basamaktaki aralığın yarısından
+// küçüktür. Bu yüzden deneme 15'ten (6'dan) başlar: tek tek 1, 2, ... basamak
+// denemenin verdiği sonucun aynısı, çoğunlukla tek denemede. Alt normal
+// sayılar (göreli hatası büyük) ve inf / nan bütün basamakları dener.
+// Hızlı yol (double, 1e-4 <= |v| < 1e15, en fazla 15 anlamlı basamak): en
+// az ondalık basamaklı p için m = yuvarla(|v| * 10^p) tamsayısı m / 10^p == |v|
+// veriyorsa (iki tam sayının bölümü doğru yuvarlanır: ondalık gösterim geri
+// okununca aynı değer çıkar) sonuç m'nin p ondalıkla yazılışıdır. 15 basamağa
+// kadar geri okunduğunda aynı değeri veren ondalık her p için tektir (bkz.
+// yukarısı), bu yüzden sonuç yavaş yolun verdiğinin aynısıdır; %g'nin bu
+// aralıkta üs kullanmayan yazılışı. Olmazsa 0 döner (yavaş yol).
+static int format_fixed_fast(char* buffer, double value) {
+    static const double powers[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8,
+                                    1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19};
+    const double magnitude = value < 0 ? -value : value;
+    if (!(magnitude >= 1e-4 && magnitude < 1e15)) return 0;
+    for (int p = 0; p < 20; ++p) {
+        const double scaled = magnitude * powers[p];
+        if (scaled >= 1e15) return 0;
+        const double m = (double)(int64_t)(scaled + 0.5);
+        if (m / powers[p] != magnitude) continue;
+        char digits[24];
+        int length = 0;
+        uint64_t rest = (uint64_t)m;
+        do {
+            digits[length++] = (char)('0' + rest % 10);
+            rest /= 10;
+        } while (rest);
+        while (length <= p) digits[length++] = '0';  // tam kısımda en az bir basamak
+        char* out = buffer;
+        if (value < 0) *out++ = '-';
+        for (int i = length - 1; i >= p; --i) *out++ = digits[i];
+        *out++ = '.';
+        if (p == 0) *out++ = '0';
+        for (int i = p - 1; i >= 0; --i) *out++ = digits[i];
+        *out = '\0';
+        return 1;
+    }
+    return 0;
+}
+
 static void format_shortest(char* buffer, double value, int isSingle) {
+    if (!isSingle && format_fixed_fast(buffer, value)) return;
     const int maxDigits = isSingle ? 9 : 17;
-    for (int digits = 1; digits <= maxDigits; ++digits) {
+    const double magnitude = value < 0 ? -value : value;
+    const int normal = magnitude >= (isSingle ? 1.17549435e-38 : 2.2250738585072014e-308) &&
+                       magnitude <= (isSingle ? 3.40282347e+38 : 1.7976931348623157e+308);
+    const int first = normal ? (isSingle ? 6 : 15) : 1;
+    for (int digits = value == 0 ? 1 : first; digits <= maxDigits; ++digits) {
         snprintf(buffer, 40, "%.*g", digits, value);
         if (isSingle ? strtof(buffer, NULL) == (float)value
                      : strtod(buffer, NULL) == value)

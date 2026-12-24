@@ -38,7 +38,10 @@
 // sunucudan alınır: aynı bağlantının sonraki mesajı bu sırada verilmez, yani
 // bir bağlantının mesajları sırayla işlenir; farklı bağlantılarınki aynı anda
 // (serve_concurrent: görevler) işlenebilir. reply ve done bağlantıyı sunucuya
-// geri verir ve poll'da bekleyeni bir soket çiftiyle (wake) uyandırır.
+// geri verir; next o sırada poll'da bekliyorsa onu bir soket çiftiyle (wake)
+// uyandırır. Tek iş parçacıklı döngüde (next ve reply aynı iş parçacığında)
+// next beklemediği için uyandırmaya gerek kalmaz: mesaj başına sistem çağrısı
+// yapılmaz.
 //
 // Kapanan her bağlantı için next bir kez "closed" mesajı döndürür (veri
 // boş): program bağlantıya ait durumu bırakabilir. Kapanma sebebi önemsizdir
@@ -48,7 +51,12 @@
 // yazılır; soketin gönderim tamponu doluysa (istemci okumuyor) kalanı
 // bağlantının çıkış tamponunda bekler ve next onları poll ile (yazılabilir
 // olunca) gönderir. Bir bağlantının yanıtları ve push'ları çağrı sırasıyla
-// gider. Çıkışında OUTPUT_HIGH_WATER'dan fazlası bekleyen bağlantının yeni
+// gider. Bağlantının tamponunda sırada bekleyen tamamlanmış bir mesaj daha
+// varsa (istemci yanıt beklemeden art arda göndermiş: pipelining) yanıt
+// gönderilmeden çıkış tamponuna eklenir; birikenler, sırası gelen son mesajın
+// yanıtıyla tek gönderimde gider (Redis'teki gibi). Böylece art arda gelen
+// mesajlarda her yanıt için ayrı bir sistem çağrısı yapılmaz; tek tek gelen
+// mesajın yanıtı ise hemen gönderilir. Çıkışında OUTPUT_HIGH_WATER'dan fazlası bekleyen bağlantının yeni
 // mesajı verilmez ve okunmaz (geri basınç). Çıkış tamponu max_output'u aşan
 // ya da çıkışı 30 saniye hiç ilerlemeyen bağlantı kapanır.
 //
@@ -444,6 +452,8 @@ typedef struct {
     ConnList returned;        // mesajı yanıtlanıp geri verilen bağlantılar
     int64_t* closed_ids;      // bildirilecek kapanmalar (returned_lock ile)
     size_t closed_count, closed_capacity;
+    int polling;              // next poll'da bekliyor (returned_lock ile)
+    int wake_sent;            // bu bekleyiş için wake'e yazıldı (returned_lock ile)
     mr_mutex conn_lock;       // table ve bütün bağlantıların out / broken alanları
     ConnTable table;          // açık bağlantılar (push için)
     size_t max_output;
@@ -554,24 +564,9 @@ static int flush_output(ServerConn* conn, double now) {
     return !conn->broken;
 }
 
-// Veriyi bağlantının çıkışına yazar: önce doğrudan sokete, sığmayanı çıkış
-// tamponuna. Bağlantı bozuksa ya da bozulursa 0.
-static int write_output(Server* server, ServerConn* conn, const char* data, size_t length) {
+// Veriyi göndermeden çıkış tamponuna ekler. Sınır aşılırsa bağlantı bozulur (0).
+static int append_output(Server* server, ServerConn* conn, const char* data, size_t length) {
     if (conn->broken) return 0;
-    if (conn->out.length == 0) {
-        while (length > 0) {
-            const int64_t n = mr_socket_send_some(conn->fd, data, length);
-            if (n == MR_SEND_ERROR) {
-                conn->broken = 1;
-                return 0;
-            }
-            if (n == 0) break;
-            data += n;
-            length -= (size_t)n;
-        }
-        if (length == 0) return 1;
-        conn->out_progress = mr_monotonic_seconds();
-    }
     if (conn->out.length + length > server->max_output) {
         // İstemci okumuyor: bağlantı kapanacak, bekleyenler atılır.
         conn->broken = 1;
@@ -579,10 +574,42 @@ static int write_output(Server* server, ServerConn* conn, const char* data, size
         conn->out = (Buffer){0};
         return 0;
     }
+    if (conn->out.length == 0) conn->out_progress = mr_monotonic_seconds();
     buffer_reserve(&conn->out, length);
     memcpy(conn->out.data + conn->out.start + conn->out.length, data, length);
     conn->out.length += length;
     return 1;
+}
+
+// Veriyi bağlantının çıkışına yazar: önce (bekleyenlerin ardından) doğrudan
+// sokete, sığmayanı çıkış tamponuna. Bağlantı bozuksa ya da bozulursa 0.
+static int write_output(Server* server, ServerConn* conn, const char* data, size_t length) {
+    if (conn->broken) return 0;
+    if (conn->out.length > 0) {
+        // Önce bekleyenler gitmeli (sıra): ekle, gönderebildiğini gönder.
+        if (!append_output(server, conn, data, length)) return 0;
+        return flush_output(conn, mr_monotonic_seconds());
+    }
+    while (length > 0) {
+        const int64_t n = mr_socket_send_some(conn->fd, data, length);
+        if (n == MR_SEND_ERROR) {
+            conn->broken = 1;
+            return 0;
+        }
+        if (n == 0) break;
+        data += n;
+        length -= (size_t)n;
+    }
+    if (length == 0) return 1;
+    return append_output(server, conn, data, length);
+}
+
+// Bağlantının tamponunda tamamlanmış bir mesaj daha var mı? (Mesajın sahibi
+// çağırır: bağlantı o sırada next'te değildir.)
+static int more_input(const Server* server, ServerConn* conn) {
+    if (conn->in.length == 0) return 0;
+    if (server->raw) return 1;
+    return memchr(buffer_begin(&conn->in), '\n', conn->in.length) != NULL;
 }
 
 // Bağlantıyı kapatmadan önce bekleyen çıkışı en fazla `deadline` anına kadar
@@ -602,6 +629,19 @@ static void drain_output(Server* server, ServerConn* conn, double deadline) {
 }
 
 static void wake_next(Server* server) { mr_socket_send_all(server->wake[1], "x", 1, 0); }
+
+// next poll'da bekliyorsa uyandırır (bir bekleyiş için bir kez). next, poll'a
+// girmeden önce returned_lock ile geri verilenlere ve kapananlara bakar ve
+// polling'i işaretler; bağlantıların çıkışlarına da ondan sonra bakar. Bu
+// yüzden geri verme, kapanma ya da çıkış bekleyişten önceyse next onu görür,
+// sonraysa bu fonksiyon polling'i görüp uyandırır.
+static void wake_if_polling(Server* server) {
+    mr_mutex_lock(&server->returned_lock);
+    const int wake = server->polling && !server->wake_sent;
+    if (wake) server->wake_sent = 1;
+    mr_mutex_unlock(&server->returned_lock);
+    if (wake) wake_next(server);
+}
 
 // Bağlantıyı kapatır ve kapanmasını bildirilecekler arasına koyar. Bekleyen
 // çıkış atılır (önce gönderilmesi gerekiyorsa: drain_output).
@@ -691,11 +731,9 @@ static void accept_connections(Server* server, double now) {
     }
 }
 
-// Geri verilen bağlantılar bekleyenlere katılır; uyandırma baytları atılır.
-// Bildirilecek bir kapanma varsa onu döndürür (yoksa 0).
+// Geri verilen bağlantılar bekleyenlere katılır. Bildirilecek bir kapanma
+// varsa onu döndürür (yoksa 0).
 static int64_t collect_returned(Server* server) {
-    char drain[64];
-    while (mr_socket_recv(server->wake[0], drain, sizeof drain) > 0) {}
     int64_t closed = 0;
     mr_mutex_lock(&server->returned_lock);
     for (size_t i = 0; i < server->returned.count; ++i) list_push(&server->open, server->returned.items[i]);
@@ -796,6 +834,11 @@ static int64_t next_message(Server* server, double wait) {
         for (size_t i = 0; i < open->count && !result;) {
             ServerConn* conn = open->items[i];
             mr_mutex_lock(&server->conn_lock);
+            if (conn->out.length > 0 && now >= conn->out_progress + SEND_TIMEOUT_SECONDS) {
+                // Biriktirilmiş (henüz gönderilmeye çalışılmamış) yanıtlar
+                // olabilir: kapatmadan önce bir kez gönderilmeye çalışılır.
+                flush_output(conn, now);
+            }
             const size_t pending = conn->out.length;
             const int broken = conn->broken;
             const double stall = conn->out_progress + SEND_TIMEOUT_SECONDS;
@@ -840,11 +883,14 @@ static int64_t next_message(Server* server, double wait) {
             ++i;
         }
         if (result) break;
-        // Bu turda kapanan bağlantı olduysa önce o bildirilir.
+        // Bu turda kapanan ya da bu arada geri verilen bağlantı varsa önce
+        // onlara bakılır; yoksa poll'da beklenecek (polling işaretlenir: bundan
+        // sonra geri verilen / kapanan / çıkışı olan bağlantı next'i uyandırır).
         mr_mutex_lock(&server->returned_lock);
-        const int pending = server->closed_count > 0;
+        const int busy = server->closed_count > 0 || server->returned.count > 0;
+        if (!busy) server->polling = 1;
         mr_mutex_unlock(&server->returned_lock);
-        if (pending) continue;
+        if (busy) continue;
 
         // 2) Uyandırma soketi, dinleyen soket ve bağlantılar birlikte beklenir.
         const size_t count = 2 + open->count;
@@ -871,14 +917,26 @@ static int64_t next_message(Server* server, double wait) {
             fds[2 + i] = (mr_pollfd){conn->fd, events, 0};
         }
         mr_mutex_unlock(&server->conn_lock);
+        const int expired = give_up > 0 && now >= give_up;  // süre doldu: mesaj yok
+        if (!again && !expired) {
+            if (give_up > 0 && (nearest < 0 || give_up < nearest)) nearest = give_up;
+            const int timeout = nearest < 0 ? -1 : poll_ms(nearest, now) + 1;
+            if (mr_poll(fds, count, timeout) < 0) {
+                char reason[200];
+                mr_socket_error_text(reason, sizeof reason);
+                marlin_rt_panic("tcp: poll basarisiz (%s)", reason);
+            }
+        }
+        mr_mutex_lock(&server->returned_lock);
+        server->polling = 0;
+        server->wake_sent = 0;
+        mr_mutex_unlock(&server->returned_lock);
         if (again) continue;
-        if (give_up > 0 && now >= give_up) break;  // süre doldu: mesaj yok
-        if (give_up > 0 && (nearest < 0 || give_up < nearest)) nearest = give_up;
-        const int timeout = nearest < 0 ? -1 : poll_ms(nearest, now) + 1;
-        if (mr_poll(fds, count, timeout) < 0) {
-            char reason[200];
-            mr_socket_error_text(reason, sizeof reason);
-            marlin_rt_panic("tcp: poll basarisiz (%s)", reason);
+        if (expired) break;
+        if (fds[0].revents & MR_POLL_IN) {
+            // Uyandırma baytları (geç gelen bir bayt sonraki poll'u bir kez erken bitirir).
+            char drain[64];
+            while (mr_socket_recv(server->wake[0], drain, sizeof drain) > 0) {}
         }
 
         const double after = mr_monotonic_seconds();
@@ -947,8 +1005,7 @@ static void give_back(Server* server, ServerConn* conn) {
     mr_mutex_lock(&server->returned_lock);
     list_push(&server->returned, conn);
     mr_mutex_unlock(&server->returned_lock);
-    // poll'da bekleyen next'i uyandır (kuyruk doluysa zaten uyanıktır).
-    wake_next(server);
+    wake_if_polling(server);
 }
 
 static void free_message(Message* m) {
@@ -966,12 +1023,18 @@ void marlin_tcp_reply(int64_t handle, int64_t data) {
     free_message(m);
     if (!conn) return;
     const size_t length = (size_t)marlin_str_len(data);
+    // Sırada bekleyen mesaj varsa yanıt birikir (o mesajların yanıtlarıyla
+    // birlikte gider); yoksa birikenlerle birlikte hemen gönderilir.
+    const int cork = length > 0 && more_input(server, conn);
     mr_mutex_lock(&server->conn_lock);
-    const int ok = length > 0 ? write_output(server, conn, marlin_rt_str_data(data), length) : !conn->broken;
+    int ok;
+    if (length == 0) ok = !conn->broken;
+    else if (cork) ok = append_output(server, conn, marlin_rt_str_data(data), length);
+    else ok = write_output(server, conn, marlin_rt_str_data(data), length);
     mr_mutex_unlock(&server->conn_lock);
     if (!ok) {
         close_server_conn(server, conn);
-        wake_next(server);
+        wake_if_polling(server);
         return;
     }
     give_back(server, conn);
@@ -988,7 +1051,7 @@ void marlin_tcp_done(int64_t handle, int32_t drop) {
         // Önceki yanıtlardan ve push'lardan bekleyenler gönderilir.
         drain_output(server, conn, mr_monotonic_seconds() + SEND_TIMEOUT_SECONDS);
         close_server_conn(server, conn);
-        wake_next(server);
+        wake_if_polling(server);
         return;
     }
     give_back(server, conn);
@@ -1008,7 +1071,7 @@ int32_t marlin_tcp_push(int64_t handle, int64_t id, int64_t data) {
         wake = !ok || conn->out.length > 0;
     }
     mr_mutex_unlock(&server->conn_lock);
-    if (wake) wake_next(server);
+    if (wake) wake_if_polling(server);
     return ok;
 }
 

@@ -1,0 +1,131 @@
+// std.tcp: yanıt beklemeden art arda gönderilen mesajlar (pipelining).
+// Sırada mesajı bekleyen bağlantının yanıtları birikir ve son yanıtla tek
+// gönderimde gider; araya giren push'lar sırayı bozmamalı. Satır sonu
+// gelmemiş yarım satır "sıradaki mesaj" sayılmamalı: öncekilerin yanıtları
+// beklemeden gelir. İstemci yazmayı kapatınca biriken yanıtlar yine gider.
+// Sunucu tek iş parçacıklı döngüdür (next ve reply aynı görevde).
+// leaks: 0
+// output: 5000 yanit, 50 push, sira dogru: true
+// output: yarim satirdan once: R x1 / R x2
+// output: tamamlaninca: R x3-parca
+// output: kapatmadan sonra: 300 yanit, son R k299
+// output: tek tek: R t0 R t1 R t2
+// output: sunucu: veri 5306, kapanma 4
+
+import std.tcp as tcp;
+import std.string as strs;
+
+func sunucu(tcp.Server s, int baglanti) -> string {
+    int veri = 0;
+    int kapanan = 0;
+    while kapanan < baglanti {
+        tcp.Message m = tcp.next(s);
+        if m.closed {
+            kapanan = kapanan + 1;
+            tcp.done(m);
+            continue;
+        }
+        veri = veri + 1;
+        string d = m.data;
+        // Her 100. mesajda yanıttan önce aynı bağlantıya push.
+        if strs.starts_with(d, "n") {
+            int64 k = to_int(strs.substr(d, 1, len(d) - 1));
+            if k % 100 == 0 {
+                tcp.push(s, m.conn, "P " + str(k) + "\n");
+            }
+        }
+        tcp.reply(m, "R " + d + "\n");
+    }
+    return "veri " + str(veri) + ", kapanma " + str(kapanan);
+}
+
+func main() -> void {
+    tcp.Server s = tcp.listen_on("127.0.0.1", 0);
+    if !s.ok {
+        print(s.error);
+        return;
+    }
+    int port = tcp.local_port(s);
+    task<string> t = marl sunucu(s, 4);
+
+    // 1) 5000 satır tek gönderimde; her 100'de bir push yanıttan önce gelmeli.
+    tcp.Conn a = tcp.connect("127.0.0.1", port);
+    tcp.set_timeout(a, 10.0);
+    string toplu = "";
+    for i in 0 .. 5000 {
+        toplu = toplu + "n" + str(i) + "\n";
+    }
+    tcp.send(a, toplu);
+    int yanit = 0;
+    int itme = 0;
+    bool dogru = true;
+    int beklenen = 0;
+    bool push_bekleniyor = true;    // 0. mesajın push'u
+    while yanit < 5000 && dogru {
+        string l = tcp.read_line(a);
+        if !tcp.ok(a) {
+            print("okunamadi: " + tcp.error(a));
+            dogru = false;
+        } else if strs.starts_with(l, "P ") {
+            dogru = push_bekleniyor && l == "P " + str(beklenen);
+            push_bekleniyor = false;
+            itme = itme + 1;
+        } else {
+            dogru = !push_bekleniyor && l == "R n" + str(beklenen);
+            yanit = yanit + 1;
+            beklenen = beklenen + 1;
+            push_bekleniyor = beklenen % 100 == 0;
+        }
+    }
+    print(str(yanit) + " yanit, " + str(itme) + " push, sira dogru: " + str(dogru));
+    tcp.close(a);
+
+    // 2) Son satır yarım: önceki iki satırın yanıtı beklemeden gelmeli.
+    tcp.Conn b = tcp.connect("127.0.0.1", port);
+    tcp.set_timeout(b, 5.0);
+    tcp.send(b, "x1\nx2\nx3-par");
+    string y1 = tcp.read_line(b);
+    string y2 = tcp.read_line(b);
+    print("yarim satirdan once: " + y1 + " / " + y2);
+    tcp.send(b, "ca\n");
+    print("tamamlaninca: " + tcp.read_line(b));
+    tcp.close(b);
+
+    // 3) Art arda 300 satır ve hemen yazmayı kapatma: hepsinin yanıtı gelmeli.
+    tcp.Conn c = tcp.connect("127.0.0.1", port);
+    tcp.set_timeout(c, 5.0);
+    string kume = "";
+    for i in 0 .. 300 {
+        kume = kume + "k" + str(i) + "\n";
+    }
+    tcp.send(c, kume);
+    tcp.close_write(c);
+    int gelen = 0;
+    string son = "";
+    bool bitti = false;
+    while !bitti {
+        string l = tcp.read_line(c);
+        if !tcp.ok(c) {
+            bitti = true;
+        } else {
+            gelen = gelen + 1;
+            son = l;
+        }
+    }
+    print("kapatmadan sonra: " + str(gelen) + " yanit, son " + son);
+    tcp.close(c);
+
+    // 4) Tek tek (her mesajdan sonra yanıt beklenir): hemen gönderilmeli.
+    tcp.Conn d = tcp.connect("127.0.0.1", port);
+    tcp.set_timeout(d, 5.0);
+    string tek = "tek tek:";
+    for i in 0 .. 3 {
+        tcp.send(d, "t" + str(i) + "\n");
+        tek = tek + " " + tcp.read_line(d);
+    }
+    print(tek);
+    tcp.close(d);
+
+    print("sunucu: " + await(t));
+    tcp.close_server(s);
+}
