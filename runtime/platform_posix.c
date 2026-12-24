@@ -438,6 +438,16 @@ int mr_socket_send_all(mr_socket s, const char* data, size_t length, int timeout
     return 1;
 }
 
+int64_t mr_socket_send_some(mr_socket s, const char* data, size_t length) {
+    for (;;) {
+        ssize_t n = send((int)s, data, length, SEND_FLAGS);
+        if (n >= 0) return n;
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        return MR_SEND_ERROR;
+    }
+}
+
 int64_t mr_socket_recv(mr_socket s, char* buffer, size_t capacity) {
     for (;;) {
         ssize_t n = recv((int)s, buffer, capacity, 0);

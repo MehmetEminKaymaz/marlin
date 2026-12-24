@@ -193,6 +193,12 @@ void mr_socket_set_nonblocking(mr_socket s);
 // (yazılabilir olmasını bekler).
 int mr_socket_send_all(mr_socket s, const char* data, size_t length, int timeout_seconds);
 
+// Engellemeyen sokette beklemeden gönderebildiği kadarını gönderir: gönderilen
+// bayt sayısı (gönderim tamponu doluysa 0) ya da hatada (karşı taraf kapattı)
+// MR_SEND_ERROR.
+#define MR_SEND_ERROR (-1)
+int64_t mr_socket_send_some(mr_socket s, const char* data, size_t length);
+
 // En fazla `capacity` bayt okur: okunan bayt sayısı, karşı taraf kapattıysa 0,
 // zaman aşımında MR_RECV_TIMEOUT, engellemeyen kipte okunacak bir şey yoksa
 // MR_RECV_WOULD_BLOCK, başka bir hatada MR_RECV_ERROR.

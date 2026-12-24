@@ -1,0 +1,223 @@
+// std.tcp: push — mesaj beklemeden bağlantıya gönderme. Abonelik ve başka
+// bağlantıdan yayın; aynı bağlantıda push ile yanıtın sırası; soketin
+// tamponuna sığmayan 8 MB'lık push (next gönderir); olmayan ve kapanmış
+// bağlantıya push; başka iş parçacığından (main) ve dört görevden aynı anda
+// aynı bağlantıya push (satırlar karışmaz); gönderilenleri
+// okumayan istemcinin çıkış sınırını aşınca kapatılması (sunucu beklemez).
+// leaks: 0
+// output: abone: ok
+// output: yayin: sent 2
+// output: a: EVENT merhaba
+// output: b: EVENT merhaba
+// output: sira: first second
+// output: buyuk: 8388608 bayt dogru: true sonra: done
+// output: hayalet: false
+// output: main'den push: true
+// output: a: main'den merhaba
+// output: eszamanli push: 2000 satir, sira dogru: true
+// output: kapandiktan sonra yayin: sent 1
+// output: a: EVENT ikinci
+// output: sel: durdu true, hizli true
+// output: kapanmis baglantiya push: false
+// output: yavas istemci kapandi: true
+
+import std.tcp as tcp;
+import std.string as strs;
+import std.time as time;
+
+func push_all(tcp.Server s, list<int64> conns, string data) -> int {
+    int sent = 0;
+    for c in conns {
+        if tcp.push(s, c, data) {
+            sent = sent + 1;
+        }
+    }
+    return sent;
+}
+
+func remove_conn(list<int64> conns, int64 conn) -> void {
+    int64 i = 0;
+    while i < len(conns) {
+        if conns[i] == conn {
+            conns[i] = conns[len(conns) - 1];
+            int64 last = pop(conns);
+        } else {
+            i = i + 1;
+        }
+    }
+}
+
+// Aynı bağlantıya 500 satır: "g<k> <i>".
+func pusher(tcp.Server s, int64 conn, int k) -> int {
+    int sent = 0;
+    for i in 0 .. 500 {
+        if tcp.push(s, conn, "g" + str(k) + " " + str(i) + "\n") {
+            sent = sent + 1;
+        }
+    }
+    return sent;
+}
+
+func sunucu(tcp.Server s) -> string {
+    list<int64> subs = [];
+    list<int64> slow = [];
+    list<int64> slow_closed = [];
+    bool closed_push = true;
+    string chunk = "";
+    for i in 0 .. 1024 {
+        chunk = chunk + "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n";
+    }
+    while true {
+        tcp.Message m = tcp.next(s);
+        if m.closed {
+            remove_conn(subs, m.conn);
+            for c in slow {
+                if c == m.conn {
+                    push(slow_closed, m.conn);
+                }
+            }
+            remove_conn(slow, m.conn);
+            closed_push = closed_push && !tcp.push(s, m.conn, "kimse yok\n");
+            tcp.done(m);
+        } else if m.data == "SUB" {
+            push(subs, m.conn);
+            tcp.reply(m, "ok " + str(m.conn) + "\n");
+        } else if m.data == "SLOWSUB" {
+            push(slow, m.conn);
+            tcp.reply(m, "ok\n");
+        } else if strs.starts_with(m.data, "PUB ") {
+            int sent = push_all(s, subs, "EVENT " + strs.substr(m.data, 4, len(m.data) - 4) + "\n");
+            tcp.reply(m, "sent " + str(sent) + "\n");
+        } else if m.data == "ORDER" {
+            tcp.push(s, m.conn, "first\n");
+            tcp.reply(m, "second\n");
+        } else if m.data == "BIG" {
+            // 8 MB: 128 parça × 64 KB
+            for i in 0 .. 128 {
+                tcp.push(s, m.conn, chunk);
+            }
+            tcp.reply(m, "done\n");
+        } else if m.data == "GHOST" {
+            tcp.reply(m, str(tcp.push(s, 999999, "kimse\n")) + "\n");
+        } else if m.data == "FLOOD" {
+            float64 t0 = time.now();
+            bool stopped = false;
+            int n = 0;
+            while n < 2000 && !stopped {
+                if push_all(s, slow, chunk) < len(slow) {
+                    stopped = true;
+                }
+                n = n + 1;
+            }
+            tcp.reply(m, "durdu " + str(stopped) + ", hizli " + str(time.now() - t0 < 5.0) + "\n");
+        } else if m.data == "STOP" {
+            tcp.reply(m, "bye\n");
+            free(subs);
+            free(slow);
+            string out = "kapanmis baglantiya push: " + str(!closed_push) + "\nyavas istemci kapandi: " + str(len(slow_closed) == 1);
+            free(slow_closed);
+            return out;
+        } else {
+            tcp.reply(m, "?\n");
+        }
+    }
+    return "";
+}
+
+func main() -> void {
+    tcp.Server s = tcp.listen_on("127.0.0.1", 0);
+    if !s.ok {
+        print(s.error);
+        return;
+    }
+    int port = tcp.local_port(s);
+    task<string> t = marl sunucu(s);
+
+    tcp.Conn a = tcp.connect("127.0.0.1", port);
+    tcp.Conn b = tcp.connect("127.0.0.1", port);
+    tcp.Conn p = tcp.connect("127.0.0.1", port);
+    tcp.set_timeout(a, 20.0);
+    tcp.set_timeout(b, 20.0);
+    tcp.set_timeout(p, 20.0);
+
+    tcp.send(a, "SUB\n");
+    string ok_a = tcp.read_line(a);
+    tcp.send(b, "SUB\n");
+    string ok_b = tcp.read_line(b);
+    print("abone: " + strs.substr(ok_a, 0, 2));
+    int64 id_a = 0;
+    for k in 3 .. len(ok_a) {
+        id_a = id_a * 10 + strs.byte_at(ok_a, k) - 48;
+    }
+
+    tcp.send(p, "PUB merhaba\n");
+    print("yayin: " + tcp.read_line(p));
+    print("a: " + tcp.read_line(a));
+    print("b: " + tcp.read_line(b));
+
+    tcp.send(a, "ORDER\n");
+    string first = tcp.read_line(a);
+    print("sira: " + first + " " + tcp.read_line(a));
+
+    tcp.send(p, "BIG\n");
+    string big = tcp.read_exact(p, 8388608);
+    bool dogru = len(big) == 8388608 && strs.byte_at(big, 0) == 121 && strs.byte_at(big, 8388607) == 10;
+    print("buyuk: " + str(len(big)) + " bayt dogru: " + str(dogru) + " sonra: " + tcp.read_line(p));
+
+    tcp.send(p, "GHOST\n");
+    print("hayalet: " + tcp.read_line(p));
+
+    // Sunucu görevi next'te beklerken main'den push.
+    print("main'den push: " + str(tcp.push(s, id_a, "main'den merhaba\n")));
+    print("a: " + tcp.read_line(a));
+
+    // Dört görev aynı anda aynı bağlantıya push eder.
+    task<int> g0 = marl pusher(s, id_a, 0);
+    task<int> g1 = marl pusher(s, id_a, 1);
+    task<int> g2 = marl pusher(s, id_a, 2);
+    task<int> g3 = marl pusher(s, id_a, 3);
+    list<int> beklenen = [0, 0, 0, 0];
+    bool sira = true;
+    int satir = 0;
+    while satir < 2000 && sira {
+        string l = tcp.read_line(a);
+        int k = strs.byte_at(l, 1) - 48;
+        int n = 0;
+        for j in 3 .. len(l) {
+            n = n * 10 + strs.byte_at(l, j) - 48;
+        }
+        if strs.byte_at(l, 0) != 103 || strs.byte_at(l, 2) != 32 || k < 0 || k > 3 || n != beklenen[k] {
+            sira = false;
+        } else {
+            beklenen[k] = n + 1;
+        }
+        satir = satir + 1;
+    }
+    int gonderilen = await(g0) + await(g1) + await(g2) + await(g3);
+    print("eszamanli push: " + str(gonderilen) + " satir, sira dogru: " + str(sira && satir == 2000));
+    free(beklenen);
+
+    tcp.close(b);
+    time.sleep(0.2);
+    tcp.send(p, "PUB ikinci\n");
+    print("kapandiktan sonra yayin: " + tcp.read_line(p));
+    print("a: " + tcp.read_line(a));
+
+    // Abone olup hiç okumayan istemci: çıkışı 1 MB'ı aşınca kapanır.
+    // (Sınır bütün bağlantılar için; 8 MB'lık push yukarıda bitti.)
+    tcp.set_max_output(s, 1048576);
+    tcp.Conn yavas = tcp.connect("127.0.0.1", port);
+    tcp.send(yavas, "SLOWSUB\n");
+    time.sleep(0.2);
+    tcp.send(p, "FLOOD\n");
+    print("sel: " + tcp.read_line(p));
+    time.sleep(0.2);
+
+    tcp.send(p, "STOP\n");
+    tcp.read_line(p);
+    print(await(t));
+    tcp.close(a);
+    tcp.close(p);
+    tcp.close(yavas);
+    tcp.close_server(s);
+}

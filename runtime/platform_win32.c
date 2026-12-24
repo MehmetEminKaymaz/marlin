@@ -565,6 +565,18 @@ int mr_socket_send_all(mr_socket s, const char* data, size_t length, int timeout
     return 1;
 }
 
+int64_t mr_socket_send_some(mr_socket s, const char* data, size_t length) {
+    const int chunk = length > INT_MAX ? INT_MAX : (int)length;
+    for (;;) {
+        const int n = send((SOCKET)s, data, chunk, 0);
+        if (n != SOCKET_ERROR) return n;
+        const int code = WSAGetLastError();
+        if (code == WSAEINTR) continue;
+        if (code == WSAEWOULDBLOCK) return 0;
+        return MR_SEND_ERROR;
+    }
+}
+
 int64_t mr_socket_recv(mr_socket s, char* buffer, size_t capacity) {
     const int chunk = capacity > INT_MAX ? INT_MAX : (int)capacity;
     for (;;) {

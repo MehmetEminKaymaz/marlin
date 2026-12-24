@@ -44,9 +44,25 @@
 // boş): program bağlantıya ait durumu bırakabilir. Kapanma sebebi önemsizdir
 // (istemci kapattı, hata, zaman aşımı, drop).
 //
+// Gönderme: reply ve push beklemez. Gönderilen baytlar önce doğrudan sokete
+// yazılır; soketin gönderim tamponu doluysa (istemci okumuyor) kalanı
+// bağlantının çıkış tamponunda bekler ve next onları poll ile (yazılabilir
+// olunca) gönderir. Bir bağlantının yanıtları ve push'ları çağrı sırasıyla
+// gider. Çıkışında OUTPUT_HIGH_WATER'dan fazlası bekleyen bağlantının yeni
+// mesajı verilmez ve okunmaz (geri basınç). Çıkış tamponu max_output'u aşan
+// ya da çıkışı 30 saniye hiç ilerlemeyen bağlantı kapanır.
+//
+// push(sunucu, numara, veri): mesaj beklemeden bir bağlantıya gönderir
+// (bildirimler, abonelikler). Bağlantı herhangi bir iş parçacığından,
+// herhangi bir durumdayken (next'te beklerken, mesajı işlenirken) push
+// alabilir. Bağlantılar numaralarıyla bir tabloda durur; tablo, bütün
+// bağlantıların çıkış tamponları ve sokete yazmak conn_lock ile korunur
+// (bu kilit tutulurken yalnızca beklemeyen işler yapılır). Bağlantıyı yalnızca
+// sahibi kapatır (next ya da mesajını işleyen): push'ta gönderim başarısız
+// olursa bağlantı "bozuk" işaretlenir, sahibi onu kapatır.
+//
 // Zaman aşımı: boştaki bağlantı idle_timeout saniye sonra kapanır (0:
-// sınırsız; varsayılan). Yanıt gönderilemezse (istemci okumuyor) 30 saniye
-// sonra bağlantı kapanır.
+// sınırsız; varsayılan).
 //
 // Soket çağrıları platform katmanındadır (platform.h): aynı kod Linux, macOS
 // ve Windows'ta derlenir.
@@ -67,6 +83,8 @@ enum {
     READ_CHUNK = 64 * 1024,             // istemcide read'in en fazla döndürdüğü
     SEND_TIMEOUT_SECONDS = 30,          // sunucu: yanıtı almayan istemci en fazla bu kadar beklenir
     MAX_CONNECTIONS = 10000,            // bunu aşınca yeni bağlantı kabul edilmez (bekler)
+    OUTPUT_HIGH_WATER = 256 * 1024,     // çıkışında bundan fazlası bekleyen bağlantının yeni mesajı verilmez
+    DEFAULT_MAX_OUTPUT = 32 * 1024 * 1024,  // bir bağlantının çıkış tamponu en fazla (aşan kapanır)
 };
 
 // Bir son ana kadar beklemek için poll süresi (ms): -1 sınırsız. Uzun süreler
@@ -396,7 +414,17 @@ typedef struct {
     double last_activity;   // son bayt geldiği an (boşta kalma süresi için)
     int eof;                // istemci yazma yönünü kapattı: tampondakiler verilir, sonra kapanır
     char peer[80];
+    // conn_lock ile:
+    Buffer out;             // gönderilmeyi bekleyen baytlar
+    double out_progress;    // çıkışın son ilerlediği an (out boş değilken)
+    int broken;             // gönderim başarısız ya da çıkış sınırı aşıldı: sahibi kapatır
 } ServerConn;
+
+// Açık bağlantılar numaralarıyla (açık adresleme, doğrusal yoklama).
+typedef struct {
+    ServerConn** slots;
+    size_t capacity, count;   // capacity 2'nin kuvveti (ya da 0)
+} ConnTable;
 
 typedef struct {
     ServerConn** items;
@@ -416,6 +444,9 @@ typedef struct {
     ConnList returned;        // mesajı yanıtlanıp geri verilen bağlantılar
     int64_t* closed_ids;      // bildirilecek kapanmalar (returned_lock ile)
     size_t closed_count, closed_capacity;
+    mr_mutex conn_lock;       // table ve bütün bağlantıların out / broken alanları
+    ConnTable table;          // açık bağlantılar (push için)
+    size_t max_output;
 } Server;
 
 typedef struct {
@@ -450,10 +481,137 @@ static void list_push(ConnList* list, ServerConn* conn) {
 // i. elemanı çıkarır (sıra önemli değil: sonuncuyla yer değiştirir).
 static void list_remove(ConnList* list, size_t i) { list->items[i] = list->items[--list->count]; }
 
-// Bağlantıyı kapatır ve kapanmasını bildirilecekler arasına koyar.
+// --- Bağlantı tablosu (conn_lock ile) ---
+
+static size_t table_home(const ConnTable* t, int64_t id) {
+    return (size_t)((uint64_t)id * 0x9E3779B97F4A7C15ull >> 16) & (t->capacity - 1);
+}
+
+static ServerConn* table_get(const ConnTable* t, int64_t id) {
+    if (t->count == 0) return NULL;
+    for (size_t i = table_home(t, id);; i = (i + 1) & (t->capacity - 1)) {
+        ServerConn* c = t->slots[i];
+        if (!c) return NULL;
+        if (c->id == id) return c;
+    }
+}
+
+static void table_insert(ConnTable* t, ServerConn* conn) {
+    size_t i = table_home(t, conn->id);
+    while (t->slots[i]) i = (i + 1) & (t->capacity - 1);
+    t->slots[i] = conn;
+}
+
+static void table_put(ConnTable* t, ServerConn* conn) {
+    if ((t->count + 1) * 2 > t->capacity) {  // doluluk en fazla yarı
+        ConnTable bigger = {checked_calloc((t->capacity ? t->capacity * 2 : 64) * sizeof(ServerConn*)),
+                            t->capacity ? t->capacity * 2 : 64, t->count};
+        for (size_t i = 0; i < t->capacity; ++i)
+            if (t->slots[i]) table_insert(&bigger, t->slots[i]);
+        free(t->slots);
+        *t = bigger;
+    }
+    table_insert(t, conn);
+    t->count += 1;
+}
+
+// Silinen yerin ardındaki kayıtlar geri kaydırılır (mezar taşı yok).
+static void table_remove(ConnTable* t, int64_t id) {
+    if (t->count == 0) return;
+    const size_t mask = t->capacity - 1;
+    size_t i = table_home(t, id);
+    while (t->slots[i] && t->slots[i]->id != id) i = (i + 1) & mask;
+    if (!t->slots[i]) return;
+    t->slots[i] = NULL;
+    t->count -= 1;
+    for (size_t j = (i + 1) & mask; t->slots[j]; j = (j + 1) & mask) {
+        const size_t home = table_home(t, t->slots[j]->id);
+        // j'deki kayıt, evi (i, j] aralığında değilse boşluğa taşınır.
+        const int between = i <= j ? (i < home && home <= j) : (i < home || home <= j);
+        if (!between) {
+            t->slots[i] = t->slots[j];
+            t->slots[j] = NULL;
+            i = j;
+        }
+    }
+}
+
+// --- Çıkış (conn_lock ile) ---
+
+// Çıkış tamponundakileri beklemeden gönderir. Hata olursa bağlantı bozulur (0).
+static int flush_output(ServerConn* conn, double now) {
+    Buffer* b = &conn->out;
+    while (b->length > 0) {
+        const int64_t n = mr_socket_send_some(conn->fd, buffer_begin(b), b->length);
+        if (n == MR_SEND_ERROR) {
+            conn->broken = 1;
+            return 0;
+        }
+        if (n == 0) break;
+        buffer_consume(b, (size_t)n);
+        conn->out_progress = now;
+    }
+    return !conn->broken;
+}
+
+// Veriyi bağlantının çıkışına yazar: önce doğrudan sokete, sığmayanı çıkış
+// tamponuna. Bağlantı bozuksa ya da bozulursa 0.
+static int write_output(Server* server, ServerConn* conn, const char* data, size_t length) {
+    if (conn->broken) return 0;
+    if (conn->out.length == 0) {
+        while (length > 0) {
+            const int64_t n = mr_socket_send_some(conn->fd, data, length);
+            if (n == MR_SEND_ERROR) {
+                conn->broken = 1;
+                return 0;
+            }
+            if (n == 0) break;
+            data += n;
+            length -= (size_t)n;
+        }
+        if (length == 0) return 1;
+        conn->out_progress = mr_monotonic_seconds();
+    }
+    if (conn->out.length + length > server->max_output) {
+        // İstemci okumuyor: bağlantı kapanacak, bekleyenler atılır.
+        conn->broken = 1;
+        free(conn->out.data);
+        conn->out = (Buffer){0};
+        return 0;
+    }
+    buffer_reserve(&conn->out, length);
+    memcpy(conn->out.data + conn->out.start + conn->out.length, data, length);
+    conn->out.length += length;
+    return 1;
+}
+
+// Bağlantıyı kapatmadan önce bekleyen çıkışı en fazla `deadline` anına kadar
+// gönderir (beklerken kilit tutulmaz). Bağlantının sahibi çağırır.
+static void drain_output(Server* server, ServerConn* conn, double deadline) {
+    for (;;) {
+        mr_mutex_lock(&server->conn_lock);
+        const int ok = flush_output(conn, mr_monotonic_seconds());
+        const size_t pending = conn->out.length;
+        mr_mutex_unlock(&server->conn_lock);
+        if (!ok || pending == 0) return;
+        const double left = deadline - mr_monotonic_seconds();
+        if (left <= 0) return;
+        mr_pollfd p = {conn->fd, MR_POLL_OUT, 0};
+        if (mr_poll(&p, 1, (int)(left * 1000) + 1) < 0) return;
+    }
+}
+
+static void wake_next(Server* server) { mr_socket_send_all(server->wake[1], "x", 1, 0); }
+
+// Bağlantıyı kapatır ve kapanmasını bildirilecekler arasına koyar. Bekleyen
+// çıkış atılır (önce gönderilmesi gerekiyorsa: drain_output).
 static void close_server_conn(Server* server, ServerConn* conn) {
+    mr_mutex_lock(&server->conn_lock);
+    table_remove(&server->table, conn->id);  // artık push alamaz
+    mr_mutex_unlock(&server->conn_lock);
     mr_socket_close(conn->fd);
     free(conn->in.data);
+    free(conn->out.data);
     mr_mutex_lock(&server->returned_lock);
     if (server->closed_count == server->closed_capacity) {
         server->closed_capacity = server->closed_capacity ? server->closed_capacity * 2 : 16;
@@ -526,6 +684,9 @@ static void accept_connections(Server* server, double now) {
         conn->id = ++server->last_id;
         conn->last_activity = now;
         mr_socket_peer_text(fd, conn->peer, sizeof conn->peer);
+        mr_mutex_lock(&server->conn_lock);
+        table_put(&server->table, conn);
+        mr_mutex_unlock(&server->conn_lock);
         list_push(&server->open, conn);
     }
 }
@@ -560,11 +721,13 @@ static int64_t start_server(const char* host, int32_t port, int32_t or_die) {
             if (!mr_socket_pair(server->wake)) marlin_rt_panic("tcp: sunucu icin kaynak ayrilamadi");
             server->listener = fd;
             server->max_line = DEFAULT_MAX_LINE;
+            server->max_output = DEFAULT_MAX_OUTPUT;
             mr_socket_set_nonblocking(fd);
             mr_socket_set_nonblocking(server->wake[0]);
             mr_socket_set_nonblocking(server->wake[1]);
             mr_mutex_init(&server->next_lock);
             mr_mutex_init(&server->returned_lock);
+            mr_mutex_init(&server->conn_lock);
             return (int64_t)(intptr_t)server;
         }
         if (host && *host)
@@ -592,6 +755,14 @@ void marlin_tcp_set_max_line(int64_t handle, int64_t bytes) {
     Server* server = server_of(handle, "set_max_line");
     if (bytes <= 0) marlin_rt_panic("tcp.set_max_line: en uzun satir pozitif olmali (%lld)", (long long)bytes);
     server->max_line = (size_t)bytes;
+}
+
+void marlin_tcp_set_max_output(int64_t handle, int64_t bytes) {
+    Server* server = server_of(handle, "set_max_output");
+    if (bytes <= 0) marlin_rt_panic("tcp.set_max_output: sinir pozitif olmali (%lld)", (long long)bytes);
+    mr_mutex_lock(&server->conn_lock);
+    server->max_output = (size_t)bytes;
+    mr_mutex_unlock(&server->conn_lock);
 }
 
 void marlin_tcp_set_idle_timeout(int64_t handle, double seconds) {
@@ -624,14 +795,35 @@ static int64_t next_message(Server* server, double wait) {
         double nearest = -1;
         for (size_t i = 0; i < open->count && !result;) {
             ServerConn* conn = open->items[i];
-            int64_t data = 0;
-            const TakeResult taken = take_message(server, conn, &data);
-            if (taken == TAKE_READY) {
+            mr_mutex_lock(&server->conn_lock);
+            const size_t pending = conn->out.length;
+            const int broken = conn->broken;
+            const double stall = conn->out_progress + SEND_TIMEOUT_SECONDS;
+            mr_mutex_unlock(&server->conn_lock);
+            if (broken || (pending > 0 && now >= stall)) {
                 list_remove(open, i);
-                result = new_message(server, conn, conn->id, data, 0);
-                break;
+                close_server_conn(server, conn);
+                continue;
             }
-            if (taken == TAKE_REJECT || conn->eof) {
+            if (pending > 0 && (nearest < 0 || stall < nearest)) nearest = stall;
+            // Çıkışı birikmiş bağlantının yeni mesajı verilmez (geri basınç).
+            if (pending <= OUTPUT_HIGH_WATER) {
+                int64_t data = 0;
+                const TakeResult taken = take_message(server, conn, &data);
+                if (taken == TAKE_READY) {
+                    list_remove(open, i);
+                    result = new_message(server, conn, conn->id, data, 0);
+                    break;
+                }
+                if (taken == TAKE_REJECT) {
+                    list_remove(open, i);
+                    close_server_conn(server, conn);
+                    continue;
+                }
+            }
+            // İstemci yazmayı bitirdi ve verecek mesaj kalmadı: çıkışı
+            // gönderilince kapanır.
+            if (conn->eof && conn->in.length == 0 && pending == 0) {
                 list_remove(open, i);
                 close_server_conn(server, conn);
                 continue;
@@ -666,7 +858,20 @@ static int64_t next_message(Server* server, double wait) {
         // (Bağlantı sınırındayken yeni bağlantılar kabul edilmez; işletim
         // sisteminin kuyruğunda beklerler.)
         fds[1] = (mr_pollfd){server->listener, open->count < MAX_CONNECTIONS ? MR_POLL_IN : 0, 0};
-        for (size_t i = 0; i < open->count; ++i) fds[2 + i] = (mr_pollfd){open->items[i]->fd, MR_POLL_IN, 0};
+        int again = 0;
+        mr_mutex_lock(&server->conn_lock);
+        for (size_t i = 0; i < open->count; ++i) {
+            const ServerConn* conn = open->items[i];
+            short events = 0;
+            if (!conn->eof && conn->out.length <= OUTPUT_HIGH_WATER) events |= MR_POLL_IN;
+            if (conn->out.length > 0) events |= MR_POLL_OUT;
+            // Beklenecek bir şeyi kalmayan (yazmayı bitirmiş, çıkışı da
+            // başka iş parçacığında gönderilmiş) bağlantı: 1. adımda kapanır.
+            if (events == 0 || conn->broken) again = 1;
+            fds[2 + i] = (mr_pollfd){conn->fd, events, 0};
+        }
+        mr_mutex_unlock(&server->conn_lock);
+        if (again) continue;
         if (give_up > 0 && now >= give_up) break;  // süre doldu: mesaj yok
         if (give_up > 0 && (nearest < 0 || give_up < nearest)) nearest = give_up;
         const int timeout = nearest < 0 ? -1 : poll_ms(nearest, now) + 1;
@@ -680,8 +885,19 @@ static int64_t next_message(Server* server, double wait) {
         // Bağlantılar (sondan başa: kapananlar listeden çıkarılırken sıra bozulmasın)
         const size_t polled = open->count;
         for (size_t i = polled; i-- > 0;) {
-            if (!(fds[2 + i].revents & (MR_POLL_IN | MR_POLL_ERR))) continue;
+            const short revents = fds[2 + i].revents;
             ServerConn* conn = open->items[i];
+            if ((fds[2 + i].events & MR_POLL_OUT) && (revents & (MR_POLL_OUT | MR_POLL_ERR))) {
+                mr_mutex_lock(&server->conn_lock);
+                const int ok = flush_output(conn, after);
+                mr_mutex_unlock(&server->conn_lock);
+                if (!ok) {
+                    list_remove(open, i);
+                    close_server_conn(server, conn);
+                    continue;
+                }
+            }
+            if (!(fds[2 + i].events & MR_POLL_IN) || !(revents & (MR_POLL_IN | MR_POLL_ERR))) continue;
             // Satır kipinde tampon en uzun satırı biraz aşınca okuma durur
             // (take_message reddeder); ham kipte bir mesaj kadar.
             const size_t limit = server->raw ? RAW_CHUNK : server->max_line + 1;
@@ -732,7 +948,7 @@ static void give_back(Server* server, ServerConn* conn) {
     list_push(&server->returned, conn);
     mr_mutex_unlock(&server->returned_lock);
     // poll'da bekleyen next'i uyandır (kuyruk doluysa zaten uyanıktır).
-    mr_socket_send_all(server->wake[1], "x", 1, 0);
+    wake_next(server);
 }
 
 static void free_message(Message* m) {
@@ -740,8 +956,9 @@ static void free_message(Message* m) {
     free(m);
 }
 
-// Yanıtı gönderir, bağlantıyı sunucuya geri verir ve mesajı bırakır.
-// Gönderilemezse bağlantı kapanır. Kapanma mesajına yanıt gönderilmez.
+// Yanıtı bağlantının çıkışına yazar (beklemez), bağlantıyı sunucuya geri
+// verir ve mesajı bırakır. Gönderilemezse bağlantı kapanır. Kapanma mesajına
+// yanıt gönderilmez.
 void marlin_tcp_reply(int64_t handle, int64_t data) {
     Message* m = message_of(handle, "reply");
     Server* server = m->server;
@@ -749,9 +966,12 @@ void marlin_tcp_reply(int64_t handle, int64_t data) {
     free_message(m);
     if (!conn) return;
     const size_t length = (size_t)marlin_str_len(data);
-    if (length > 0 && !mr_socket_send_all(conn->fd, marlin_rt_str_data(data), length, SEND_TIMEOUT_SECONDS)) {
+    mr_mutex_lock(&server->conn_lock);
+    const int ok = length > 0 ? write_output(server, conn, marlin_rt_str_data(data), length) : !conn->broken;
+    mr_mutex_unlock(&server->conn_lock);
+    if (!ok) {
         close_server_conn(server, conn);
-        mr_socket_send_all(server->wake[1], "x", 1, 0);
+        wake_next(server);
         return;
     }
     give_back(server, conn);
@@ -765,11 +985,31 @@ void marlin_tcp_done(int64_t handle, int32_t drop) {
     free_message(m);
     if (!conn) return;
     if (drop) {
+        // Önceki yanıtlardan ve push'lardan bekleyenler gönderilir.
+        drain_output(server, conn, mr_monotonic_seconds() + SEND_TIMEOUT_SECONDS);
         close_server_conn(server, conn);
-        mr_socket_send_all(server->wake[1], "x", 1, 0);
+        wake_next(server);
         return;
     }
     give_back(server, conn);
+}
+
+// Mesaj beklemeden `id` numaralı bağlantıya gönderir (bkz. SUNUCU, push).
+// Bağlantı açık değilse ya da gönderim başarısızsa 0.
+int32_t marlin_tcp_push(int64_t handle, int64_t id, int64_t data) {
+    Server* server = server_of(handle, "push");
+    const size_t length = (size_t)marlin_str_len(data);
+    int ok = 0, wake = 0;
+    mr_mutex_lock(&server->conn_lock);
+    ServerConn* conn = table_get(&server->table, id);
+    if (conn) {
+        ok = length > 0 ? write_output(server, conn, marlin_rt_str_data(data), length) : !conn->broken;
+        // Bekleyen çıkışı ya da bozulan bağlantıyı next görmeli.
+        wake = !ok || conn->out.length > 0;
+    }
+    mr_mutex_unlock(&server->conn_lock);
+    if (wake) wake_next(server);
+    return ok;
 }
 
 // Sunucuyu kapatır: bekleyen bağlantılar kapanır. Yanıtlanmamış mesajı olan
@@ -779,12 +1019,17 @@ void marlin_tcp_close_server(int64_t handle) {
     if (!handle) return;
     Server* server = (Server*)(intptr_t)handle;
     collect_returned(server);
+    // Bekleyen yanıtlar ve push'lar gönderilir (hepsi için en fazla 30 saniye).
+    const double deadline = mr_monotonic_seconds() + SEND_TIMEOUT_SECONDS;
+    for (size_t i = 0; i < server->open.count; ++i) drain_output(server, server->open.items[i], deadline);
     for (size_t i = 0; i < server->open.count; ++i) {
         mr_socket_close(server->open.items[i]->fd);
         free(server->open.items[i]->in.data);
+        free(server->open.items[i]->out.data);
         free(server->open.items[i]);
     }
     free(server->open.items);
+    free(server->table.slots);
     free(server->returned.items);
     free(server->closed_ids);
     mr_socket_close(server->listener);
@@ -792,5 +1037,6 @@ void marlin_tcp_close_server(int64_t handle) {
     mr_socket_close(server->wake[1]);
     mr_mutex_destroy(&server->next_lock);
     mr_mutex_destroy(&server->returned_lock);
+    mr_mutex_destroy(&server->conn_lock);
     free(server);
 }

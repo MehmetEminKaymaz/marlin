@@ -83,6 +83,31 @@
 //               kez, veri boş. Sebebi önemsizdir (istemci kapattı, hata, zaman
 //               aşımı, drop). serve bunları işleyiciye vermez.
 //
+// SUNUCUDAN GÖNDERME (push)
+//
+// push(s, conn, veri) mesaj beklemeden bir bağlantıya gönderir: bildirimler,
+// abonelikler, sohbet odaları. Bağlantı numarası (m.conn) bir mesajdan
+// öğrenilir; bağlantı kapanınca (m.closed) program onu bırakmalıdır.
+//
+//   if m.data == "SUBSCRIBE" {
+//       push(aboneler, m.conn);           // ör. bir listeye
+//       tcp.reply(m, "tamam\n");
+//   }
+//   ...
+//   for a in aboneler {
+//       tcp.push(s, a, "olay: ...\n");   // yanlışsa bağlantı kapanmış
+//   }
+//
+// push her durumdaki bağlantıya gönderebilir: next'te bekleyen ya da mesajı
+// o an işlenen. Herhangi bir görevden çağrılabilir. Bir bağlantının yanıtları
+// ve push'ları çağrı sırasıyla gider; satırların arası karışmaz.
+//
+// reply ve push beklemez: istemci okumuyorsa baytlar bağlantının çıkış
+// tamponunda bekler ve next gönderir (yavaş bir istemci sunucuyu
+// bekletmez). Çıkışında 256 KB'tan fazlası bekleyen bağlantının yeni
+// mesajları, çıkışı azalana kadar verilmez. Çıkış tamponu 32 MB'ı
+// (set_max_output) aşan bağlantı kapanır; o push yanlış döner.
+//
 // EŞZAMANLI SUNUCU
 //
 // serve mesajları sırayla işler. serve_concurrent her mesajı ayrı bir
@@ -99,7 +124,8 @@
 //
 //   * Aynı anda en fazla 10000 bağlantı. Boştaki bağlantı varsayılan olarak
 //     kapanmaz (set_idle_timeout ile kapanır).
-//   * Yanıtı 30 saniyede alamayan istemcinin bağlantısı kapanır.
+//   * 30 saniye boyunca gönderilenleri hiç okumayan istemcinin bağlantısı
+//     kapanır. drop ve close_server önce bekleyenleri göndermeye çalışır.
 //   * Sunucu IPv4 adreslerinde dinler; istemci IPv4 ve IPv6 adreslerine bağlanır.
 //   * TLS yok: gerekirse önüne bir ters vekil (stunnel, nginx stream) konur.
 //   * Stringler bayt dizisidir: ikili veri de gönderilip alınabilir
@@ -126,6 +152,8 @@ extern func c_port(int64 server) -> int;
 extern func c_set_raw(int64 server, bool raw) -> void;
 extern func c_set_max_line(int64 server, int64 bytes) -> void;
 extern func c_set_idle_timeout(int64 server, float64 seconds) -> void;
+extern func c_set_max_output(int64 server, int64 bytes) -> void;
+extern func c_push(int64 server, int64 conn, string data) -> bool;
 extern func c_next(int64 server) -> int64;
 extern func c_next_timeout(int64 server, float64 seconds) -> int64;
 extern func c_message_conn(int64 message) -> int64;
@@ -278,6 +306,19 @@ public func set_max_line(Server s, int64 bytes) -> void {
 // Bu kadar saniye mesaj göndermeyen bağlantı kapanır (0: sınırsız; varsayılan).
 public func set_idle_timeout(Server s, float64 seconds) -> void {
     c_set_idle_timeout(s.handle, seconds);
+}
+
+// Bir bağlantının çıkış tamponunda en fazla bekleyebilecek bayt (varsayılan
+// 32 MB). Aşan bağlantı (gönderilenleri okumayan istemci) kapanır.
+public func set_max_output(Server s, int64 bytes) -> void {
+    c_set_max_output(s.handle, bytes);
+}
+
+// Mesaj beklemeden `conn` numaralı bağlantıya gönderir (bkz. SUNUCUDAN
+// GÖNDERME). Bağlantı açık değilse (kapanmış, hiç olmamış) ya da çıkış
+// sınırı aşıldıysa yanlış.
+public func push(Server s, int64 conn, string data) -> bool {
+    return c_push(s.handle, conn, data);
 }
 
 // Sıradaki mesajı bekler.

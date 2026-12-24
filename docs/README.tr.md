@@ -311,6 +311,7 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `tcp_ikili.marl` | `std.tcp` ham kip: 0..255 baytları, 3 MB veri, `read` / `read_exact`, bağlantıyı kapatmayan zaman aşımı, kapalı port, geçersiz port, çözülemeyen ad, kullanılan port; `from_byte` / `byte_at` |
 | `tcp_gorev.marl` | `std.tcp` ile görevler: 40 istemci × 25 tur, her mesaj ayrı görevde yanıtlanır |
 | `tcp_bekleme.marl` | `tcp.next_timeout`: boş sunucuda süre dolunca `timeout` mesajı, mesaj gelince hemen dönmesi, beklerken periyodik iş |
+| `tcp_push.marl` | `tcp.push`: abonelik ve başka bağlantıdan yayın, push ile yanıtın sırası, soket tamponuna sığmayan 8 MB, olmayan ve kapanmış bağlantı, main'den ve dört görevden aynı anda aynı bağlantıya push, okumayan istemcinin çıkış sınırında kapatılması |
 | `std_file_yenile.marl` | `std.file`: `flush`, `sync`, var olan dosyanın yerini alan `rename` |
 | `std_gpu.marl` | `std.gpu`: arka uç, aygıt adı ve float64 cevabının tutarlılığı (cevap makineye göre değişir) |
 | `tcp_hata.marl` | `std.tcp`'nin kullanım hatası programı mesajla durdurur |
@@ -950,7 +951,7 @@ func main() -> void {
 | `std.postgres` | PostgreSQL: `connect` `close` `query(db, sql, params)` `exec(db, sql)` `begin` `commit` `rollback`; havuz `pool` `pool_query` `pool_exec` `acquire` `release`; parametreler `arg_text` `arg_int` `arg_float` `arg_bool` `arg_null`; sonuç `row_count` `column` `get_text` `get_int` `get_float` `get_bool` `is_null` `affected` `clear`; satırları struct'a: `scan(r.rows)` (aşağıda) |
 | `std.sqlite` | SQLite (tek dosya, sunucusuz): `open(path)` (`":memory:"` bellekte); geri kalanı `std.postgres` ile aynı |
 | `std.db` | Sürücülerin ortak satır kaynağı tipi `Rows` (kendi satır kaynağını yazmak için) |
-| `std.tcp` | TCP istemcisi: `connect` `connect_timeout` `send` `read` `read_line` `read_line_max` `read_exact` `set_timeout` `ok` `closed` `error` `peer` `close_write` `close`; çok bağlantılı sunucu: `serve(port, f)` `serve_concurrent`; alt seviye `listen` `listen_on` `local_port` `set_raw` `set_max_line` `set_idle_timeout` `next` `next_timeout` `reply` `done` `drop` `remote` `close_server` (aşağıda) |
+| `std.tcp` | TCP istemcisi: `connect` `connect_timeout` `send` `read` `read_line` `read_line_max` `read_exact` `set_timeout` `ok` `closed` `error` `peer` `close_write` `close`; çok bağlantılı sunucu: `serve(port, f)` `serve_concurrent`; alt seviye `listen` `listen_on` `local_port` `set_raw` `set_max_line` `set_idle_timeout` `next` `next_timeout` `reply` `done` `drop` `remote` `close_server`; mesaj beklemeden gönderme `push(s, conn, veri)` `set_max_output` (aşağıda) |
 | `std.http` | HTTP/1.1 sunucusu: `serve(port, rotalar)`; rotalar `get` `post` `put` `delete` `route(method, path, f)`; yanıtlar `text` `html` `json` `response` `redirect` `add_header`; istekten `header` `query_param` `form_value` `url_decode`; alt seviye `listen` `next` `respond` `handle` `dispatch` `close` (aşağıda) |
 
 Bilinmesi gerekenler:
@@ -1116,8 +1117,23 @@ func main() -> void {
 
   Beklerken periyodik iş yapan sunucu (süresi dolan kayıtları silmek, diske yazmak) `tcp.next_timeout(s, saniye)` kullanır: o sürede mesaj gelmezse `m.timeout` doğru olan boş bir mesaj döner (bitirilmesi gerekmez).
 
+  **Mesaj beklemeden gönderme (bildirimler, abonelikler):** `tcp.push(s, conn, veri)` `conn` numaralı bağlantıya gönderir; bağlantı açık değilse `false` döner. Bağlantı numarası bir mesajdan öğrenilir (`m.conn`), bağlantı kapanınca (`m.closed`) bırakılır:
+
+  ```
+  if m.data == "SUBSCRIBE" {
+      push(aboneler, m.conn);
+      tcp.reply(m, "tamam\n");
+  }
+  ...
+  for a in aboneler {
+      tcp.push(s, a, "olay\n");
+  }
+  ```
+
+  `push` her durumdaki bağlantıya (beklerken ya da mesajı işlenirken) ve herhangi bir görevden çağrılabilir; bir bağlantının yanıtları ve push'ları çağrı sırasıyla gider. `reply` ve `push` beklemez: istemci okumuyorsa baytlar bağlantının çıkış tamponunda bekler, `next` gönderir. Böylece yavaş bir istemci sunucuyu bekletmez. Çıkışında 256 KB'tan fazlası bekleyen bağlantının yeni mesajları verilmez. Çıkış tamponu 32 MB'ı (`set_max_output(s, bayt)`) aşan bağlantı kapanır.
+
   `next`'in döndürdüğü her mesaj tam bir kez `reply`, `done` ya da `drop` ile bitirilir. `m.conn` bağlantının sunucudaki numarasıdır (ham kipte mesajları bağlantıya göre birleştirmek için), `remote(m)` istemcinin adresi. Her bağlantı kapanınca bir kez `m.closed` mesajı gelir (sebebi önemsiz: istemci kapattı, hata, zaman aşımı, `drop`). `reply` başka bir iş parçacığından, örneğin bir görevden çağrılabilir: `marl isle(m)`. Ama dikkat: `await`'in aksine TCP çağrıları beklerken iş parçacığını tutar. Görev havuzunda çekirdek sayısı kadar iş parçacığı vardır; görevlerde uzun süre bekleyen okumalar (ör. her istemci için bir görev) havuzu doldurabilir. Bağlantıları beklemek için `next` döngüsü, işi dağıtmak için görevler kullanılır.
-- **Sınırlar:** aynı anda en fazla 10000 bağlantı; boştaki bağlantı kapanmaz (`set_idle_timeout(s, saniye)` ile kapanır); yanıtı 30 saniyede alamayan istemcinin bağlantısı kapanır. Sunucu IPv4 adreslerinde dinler, istemci IPv4 ve IPv6'ya bağlanır. TLS yok.
+- **Sınırlar:** aynı anda en fazla 10000 bağlantı; boştaki bağlantı kapanmaz (`set_idle_timeout(s, saniye)` ile kapanır); gönderilenleri 30 saniye boyunca hiç okumayan istemcinin bağlantısı kapanır. Sunucu IPv4 adreslerinde dinler, istemci IPv4 ve IPv6'ya bağlanır. TLS yok.
 - **İkili veri:** stringler bayt dizisidir; `std.string`'in `from_byte(b)` ve `byte_at(s, i)` fonksiyonları baytları kurar ve okur (ör. uzunluk önekli bir protokol).
 
 **JSON (`std.json`, `from_json`, `to_json`)**
