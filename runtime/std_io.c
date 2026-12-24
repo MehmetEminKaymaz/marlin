@@ -20,3 +20,12 @@ void marlin_io_write(int64_t text) {
     fwrite(marlin_rt_str_data(text), 1, (size_t)marlin_str_len(text), stdout);
     mr_unlock_stream(stdout);
 }
+
+// Bekleyen çıktıyı hemen yazar. Çıktı bir dosyaya ya da boruya gidiyorsa
+// print'ler tamponda bekler; sürekli çıktı üreten program (ör. olay izleyen
+// bir istemci) her satırdan sonra flush çağırır.
+void marlin_io_flush(void) {
+    mr_lock_stream(stdout);
+    fflush(stdout);
+    mr_unlock_stream(stdout);
+}

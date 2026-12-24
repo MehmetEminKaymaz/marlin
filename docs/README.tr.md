@@ -942,7 +942,7 @@ func main() -> void {
 |---|---|
 | `std.string` | `substr(s, start, length)` `find(s, part)` `find_from(s, part, start)` `contains(s, part)` `starts_with(s, prefix)` `ends_with(s, suffix)` `replace(s, old, new)` `trim(s)` `upper(s)` `lower(s)` `split(s, sep)` `join(parts, sep)`; baytlar: `from_byte(b)` `byte_at(s, i)` |
 | `std.file` | `exists(path)` `read_text(path)` `write_text(path, text)` `append_text(path, text)` `read_lines(path)` `remove(path)`; satır satır: `open(path, mode)` `read_line(f)` `eof(f)` `write(f, text)` `flush(f)` `sync(f)` `close(f)`; `rename(old_path, new_path)` |
-| `std.io` | `read_line()` `eof()` — klavyeden okuma; `write(text)` — satır sonu eklemeden yazma |
+| `std.io` | `read_line()` `eof()` — klavyeden okuma; `write(text)` — satır sonu eklemeden yazma; `flush()` — tamponda bekleyen çıktıyı hemen yazma (çıktı dosyaya ya da boruya giderken) |
 | `std.os` | `args()` — komut satırı argümanları; `env(name)`; `exit(code)` |
 | `std.time` | `now()` — 1970'ten beri geçen saniye; `sleep(seconds)` |
 | `std.random` | `seed(n)` `random()` — [0, 1); `rand_int(low, high)` — [low, high); `rand_matrix(rows, cols)` |

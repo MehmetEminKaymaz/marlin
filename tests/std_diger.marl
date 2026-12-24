@@ -7,6 +7,7 @@
 // output: 2 3 true
 // output: true
 // output: soru: cevap
+// output: flush sonrasi
 import std.math as math;
 import std.os as os;
 import std.time;
@@ -50,6 +51,9 @@ func main() -> int {
 
     io.write("soru: ");
     print("cevap");
+    io.write("flush ");
+    io.flush();
+    print("sonrasi");
 
     os.exit(3);
     return 0;

@@ -7,12 +7,14 @@
 //   print("merhaba", ad);
 //
 // Ekrana yazmak için dile gömülü print kullanılır; buradaki write, satır sonu
-// eklemeden yazmak (ör. soru sormak) içindir.
+// eklemeden yazmak (ör. soru sormak) içindir. Çıktı bir dosyaya ya da boruya
+// gidiyorsa tamponda bekleyebilir: flush onu hemen yazar.
 
 // C tarafı: runtime/std_io.c
 extern func c_read_line() -> string;
 extern func c_eof() -> bool;
 extern func c_write(string text) -> void;
+extern func c_flush() -> void;
 
 // Bir satır okur (satır sonu olmadan). Girdi bittiyse boş string.
 public func read_line() -> string {
@@ -28,4 +30,12 @@ public func eof() -> bool {
 // Metni satır sonu eklemeden yazar.
 public func write(string text) -> void {
     c_write(text);
+}
+
+// Bekleyen çıktıyı (print, write) hemen yazar. Çıktı terminale değil bir
+// dosyaya ya da boruya gidiyorsa satırlar tamponda bekler; sürekli çıktı
+// üreten program (ör. gelen olayları yazan bir istemci) her satırdan sonra
+// flush çağırmalıdır. read_line ve eof okumadan önce kendileri yazar.
+public func flush() -> void {
+    c_flush();
 }
