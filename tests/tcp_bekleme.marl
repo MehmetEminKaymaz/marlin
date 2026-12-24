@@ -1,0 +1,62 @@
+// std.tcp: next_timeout. Mesaj gelmezse süre dolunca `timeout` mesajı döner
+// (reply / done ona bir şey yapmaz); mesaj gelirse hemen döner. Sunucu
+// beklerken periyodik iş yapabilir.
+// leaks: 0
+// output: bos sunucu: timeout=true closed=false data=[]
+// output: bekleme yeterince surdu: true
+// output: mesaj: timeout=false data=[merhaba]
+// output: yanit: tamam
+// output: tikler >= 3: true
+
+import std.tcp as tcp;
+
+// Mesajı beklerken 0.05 sn'de bir "tik" sayar; "dur" gelince tik sayısını döndürür.
+func sunucu(tcp.Server s) -> int {
+    int tik = 0;
+    while true {
+        tcp.Message m = tcp.next_timeout(s, 0.05);
+        if m.timeout {
+            tik = tik + 1;
+        } else if m.closed {
+            tcp.done(m);
+        } else if m.data == "dur" {
+            tcp.reply(m, "tamam\n");
+            return tik;
+        } else {
+            tcp.reply(m, "?\n");
+        }
+    }
+    return tik;
+}
+
+func main() -> void {
+    tcp.Server s = tcp.listen_on("127.0.0.1", 0);
+    float64 t0 = time();
+    tcp.Message bos = tcp.next_timeout(s, 0.2);
+    float64 gecen = time() - t0;
+    print("bos sunucu: timeout=" + str(bos.timeout) + " closed=" + str(bos.closed) + " data=[" + bos.data + "]");
+    print("bekleme yeterince surdu: " + str(gecen >= 0.19 && gecen < 5.0));
+    tcp.reply(bos, "yok sayilir");
+    tcp.done(bos);
+
+    tcp.Conn c = tcp.connect("127.0.0.1", tcp.local_port(s));
+    tcp.send(c, "merhaba\n");
+    tcp.Message m = tcp.next_timeout(s, 10.0);
+    print("mesaj: timeout=" + str(m.timeout) + " data=[" + m.data + "]");
+    tcp.reply(m, "tamam\n");
+    print("yanit: " + tcp.read_line(c));
+
+    task<int> t = marl sunucu(s);
+    std_bekle();
+    tcp.send(c, "dur\n");
+    tcp.read_line(c);
+    print("tikler >= 3: " + str(await(t) >= 3));
+    tcp.close(c);
+    tcp.close_server(s);
+}
+
+func std_bekle() -> void {
+    float64 t0 = time();
+    while time() - t0 < 0.3 {
+    }
+}

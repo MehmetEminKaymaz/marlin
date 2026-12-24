@@ -65,6 +65,16 @@ void marlin_file_write(int64_t handle, int64_t text) {
     fwrite(marlin_rt_str_data(text), 1, (size_t)marlin_str_len(text), stream_of(handle, "write"));
 }
 
+// Tamponda bekleyenleri dosyaya yazar (diğer programlar görür).
+void marlin_file_flush(int64_t handle) { fflush(stream_of(handle, "flush")); }
+
+// flush gibi; ayrıca verinin diske inmesini bekler (elektrik kesilse de kalır).
+int32_t marlin_file_sync(int64_t handle) { return mr_file_sync(stream_of(handle, "sync")); }
+
+int32_t marlin_file_rename(int64_t from, int64_t to) {
+    return mr_rename(marlin_rt_str_data(from), marlin_rt_str_data(to));
+}
+
 void marlin_file_close(int64_t handle) {
     if (handle) fclose((FILE*)(intptr_t)handle);
 }

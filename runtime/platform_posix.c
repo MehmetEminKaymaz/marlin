@@ -70,6 +70,8 @@ void mr_unlock_stream(FILE* stream) { funlockfile(stream); }
 FILE* mr_fopen(const char* path, const char* mode) { return fopen(path, mode); }
 int mr_remove(const char* path) { return remove(path) == 0; }
 int mr_file_exists(const char* path) { return access(path, F_OK) == 0; }
+int mr_rename(const char* from, const char* to) { return rename(from, to) == 0; }
+int mr_file_sync(FILE* file) { return fflush(file) == 0 && fsync(fileno(file)) == 0; }
 
 // ---------------------------------------------------------------------------
 // Zaman

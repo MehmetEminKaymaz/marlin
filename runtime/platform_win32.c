@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <io.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,6 +159,18 @@ int mr_remove(const char* path) {
     free(wpath);
     return ok;
 }
+
+int mr_rename(const char* from, const char* to) {
+    wchar_t* wfrom = utf8_to_wide(from);
+    wchar_t* wto = utf8_to_wide(to);
+    // (C'nin rename'i Windows'ta var olan hedefin yerini almaz.)
+    const int ok = wfrom && wto && MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    free(wfrom);
+    free(wto);
+    return ok;
+}
+
+int mr_file_sync(FILE* file) { return fflush(file) == 0 && _commit(_fileno(file)) == 0; }
 
 int mr_file_exists(const char* path) {
     wchar_t* wpath = utf8_to_wide(path);

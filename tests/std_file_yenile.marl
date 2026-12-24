@@ -1,0 +1,36 @@
+// std.file: flush, sync ve rename. Bir dosyayı güvenle yenilemek: geçici
+// dosyaya yaz, diske indir, adını değiştir (var olan dosyanın yerini alır).
+// output: flush sonrasi okunan: ilk satir
+// output: sync: true
+// output: rename: true gecici var: false
+// output: yeni icerik: yeni 1 | yeni 2
+// output: olmayan dosya: false
+import std.file as file;
+
+func main() -> void {
+    string asil = "marlin_yenile_asil_ş.txt";
+    string gecici = "marlin_yenile_asil_ş.txt.tmp";
+    file.remove(asil);
+    file.remove(gecici);
+
+    // flush: dosya açıkken yazılanlar başka okuyucuya görünür.
+    file.File f = file.open(asil, "w");
+    file.write(f, "ilk satir\n");
+    file.flush(f);
+    print("flush sonrasi okunan: " + file.read_lines(asil)[0]);
+    file.close(f);
+
+    file.File g = file.open(gecici, "w");
+    file.write(g, "yeni 1\nyeni 2\n");
+    print("sync: " + str(file.sync(g)));
+    file.close(g);
+
+    bool ok = file.rename(gecici, asil);
+    print("rename: " + str(ok) + " gecici var: " + str(file.exists(gecici)));
+    list<string> satirlar = file.read_lines(asil);
+    print("yeni icerik: " + satirlar[0] + " | " + satirlar[1]);
+    free(satirlar);
+
+    print("olmayan dosya: " + str(file.rename("marlin_boyle_bir_dosya_yok.txt", "x.txt")));
+    file.remove(asil);
+}

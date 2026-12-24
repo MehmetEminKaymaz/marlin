@@ -600,9 +600,10 @@ void marlin_tcp_set_idle_timeout(int64_t handle, double seconds) {
     server->idle_timeout = seconds;
 }
 
-// Sıradaki mesajı bekler (bkz. SUNUCU).
-int64_t marlin_tcp_next(int64_t handle) {
-    Server* server = server_of(handle, "next");
+// Sıradaki mesajı bekler (bkz. SUNUCU). `wait` > 0 ise en fazla o kadar
+// saniye bekler; mesaj gelmezse 0 döner.
+static int64_t next_message(Server* server, double wait) {
+    const double give_up = wait > 0 ? mr_monotonic_seconds() + wait : 0;
     mr_mutex_lock(&server->next_lock);
     ConnList* open = &server->open;
     mr_pollfd small[64];
@@ -666,6 +667,8 @@ int64_t marlin_tcp_next(int64_t handle) {
         // sisteminin kuyruğunda beklerler.)
         fds[1] = (mr_pollfd){server->listener, open->count < MAX_CONNECTIONS ? MR_POLL_IN : 0, 0};
         for (size_t i = 0; i < open->count; ++i) fds[2 + i] = (mr_pollfd){open->items[i]->fd, MR_POLL_IN, 0};
+        if (give_up > 0 && now >= give_up) break;  // süre doldu: mesaj yok
+        if (give_up > 0 && (nearest < 0 || give_up < nearest)) nearest = give_up;
         const int timeout = nearest < 0 ? -1 : poll_ms(nearest, now) + 1;
         if (mr_poll(fds, count, timeout) < 0) {
             char reason[200];
@@ -697,6 +700,14 @@ int64_t marlin_tcp_next(int64_t handle) {
     if (fds != small) free(fds);
     mr_mutex_unlock(&server->next_lock);
     return (int64_t)(intptr_t)result;
+}
+
+int64_t marlin_tcp_next(int64_t handle) { return next_message(server_of(handle, "next"), 0); }
+
+int64_t marlin_tcp_next_timeout(int64_t handle, double seconds) {
+    Server* server = server_of(handle, "next_timeout");
+    if (!(seconds > 0)) marlin_rt_panic("tcp.next_timeout: sure pozitif olmali (%g)", seconds);
+    return next_message(server, seconds);
 }
 
 int64_t marlin_tcp_message_conn(int64_t m) { return message_of(m, "next")->id; }

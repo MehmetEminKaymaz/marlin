@@ -75,6 +75,12 @@ void mr_unlock_stream(FILE* stream);
 FILE* mr_fopen(const char* path, const char* mode);
 int mr_remove(const char* path);       // başarılıysa 1
 int mr_file_exists(const char* path);  // 1 / 0
+// `from`un adını `to` yapar; `to` varsa yerini alır (aynı dizinde atomik:
+// okuyan ya eskisini ya yenisini görür). Başarılıysa 1.
+int mr_rename(const char* from, const char* to);
+// Akışın tamponunu yazar ve işletim sisteminden verinin diske inmesini ister
+// (fsync / _commit). Başarılıysa 1.
+int mr_file_sync(FILE* file);
 
 // ---------------------------------------------------------------------------
 // Zaman

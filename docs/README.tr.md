@@ -310,6 +310,8 @@ wsl -e bash -lc "cd '/mnt/c/Users/Eminf/OneDrive/Desktop/MLIRWorkspace' && bash 
 | `tcp_yanki.marl` | `std.tcp` satır kipi: aynı anda üç bağlantı, pipelining, parça parça gelen satır, `\r\n`, boş satır, satır sonu olmadan biten son satır (`close_write`), kapanma mesajları, istemci adresi |
 | `tcp_ikili.marl` | `std.tcp` ham kip: 0..255 baytları, 3 MB veri, `read` / `read_exact`, bağlantıyı kapatmayan zaman aşımı, kapalı port, geçersiz port, çözülemeyen ad, kullanılan port; `from_byte` / `byte_at` |
 | `tcp_gorev.marl` | `std.tcp` ile görevler: 40 istemci × 25 tur, her mesaj ayrı görevde yanıtlanır |
+| `tcp_bekleme.marl` | `tcp.next_timeout`: boş sunucuda süre dolunca `timeout` mesajı, mesaj gelince hemen dönmesi, beklerken periyodik iş |
+| `std_file_yenile.marl` | `std.file`: `flush`, `sync`, var olan dosyanın yerini alan `rename` |
 | `tcp_hata.marl` | `std.tcp`'nin kullanım hatası programı mesajla durdurur |
 | `http_keepalive.marl` | `std.http` bağlantıları: aynı bağlantıda art arda istekler, pipelining, `Connection: close`, HTTP/1.0, boştaki bağlantının zaman aşımı, geçersiz istekten sonra kapanma |
 | `json.marl` | `std.json` elle okuma: iç içe değerler, `\u` kaçışları ve vekil çiftleri, olmayan değerler, yanlış tipte okuma, konumlu ayrıştırma hataları, `quote` |
@@ -937,7 +939,7 @@ func main() -> void {
 | Modül | Fonksiyonlar |
 |---|---|
 | `std.string` | `substr(s, start, length)` `find(s, part)` `find_from(s, part, start)` `contains(s, part)` `starts_with(s, prefix)` `ends_with(s, suffix)` `replace(s, old, new)` `trim(s)` `upper(s)` `lower(s)` `split(s, sep)` `join(parts, sep)`; baytlar: `from_byte(b)` `byte_at(s, i)` |
-| `std.file` | `exists(path)` `read_text(path)` `write_text(path, text)` `append_text(path, text)` `read_lines(path)` `remove(path)`; satır satır: `open(path, mode)` `read_line(f)` `eof(f)` `write(f, text)` `close(f)` |
+| `std.file` | `exists(path)` `read_text(path)` `write_text(path, text)` `append_text(path, text)` `read_lines(path)` `remove(path)`; satır satır: `open(path, mode)` `read_line(f)` `eof(f)` `write(f, text)` `flush(f)` `sync(f)` `close(f)`; `rename(old_path, new_path)` |
 | `std.io` | `read_line()` `eof()` — klavyeden okuma; `write(text)` — satır sonu eklemeden yazma |
 | `std.os` | `args()` — komut satırı argümanları; `env(name)`; `exit(code)` |
 | `std.time` | `now()` — 1970'ten beri geçen saniye; `sleep(seconds)` |
@@ -946,7 +948,7 @@ func main() -> void {
 | `std.postgres` | PostgreSQL: `connect` `close` `query(db, sql, params)` `exec(db, sql)` `begin` `commit` `rollback`; havuz `pool` `pool_query` `pool_exec` `acquire` `release`; parametreler `arg_text` `arg_int` `arg_float` `arg_bool` `arg_null`; sonuç `row_count` `column` `get_text` `get_int` `get_float` `get_bool` `is_null` `affected` `clear`; satırları struct'a: `scan(r.rows)` (aşağıda) |
 | `std.sqlite` | SQLite (tek dosya, sunucusuz): `open(path)` (`":memory:"` bellekte); geri kalanı `std.postgres` ile aynı |
 | `std.db` | Sürücülerin ortak satır kaynağı tipi `Rows` (kendi satır kaynağını yazmak için) |
-| `std.tcp` | TCP istemcisi: `connect` `connect_timeout` `send` `read` `read_line` `read_line_max` `read_exact` `set_timeout` `ok` `closed` `error` `peer` `close_write` `close`; çok bağlantılı sunucu: `serve(port, f)` `serve_concurrent`; alt seviye `listen` `listen_on` `local_port` `set_raw` `set_max_line` `set_idle_timeout` `next` `reply` `done` `drop` `remote` `close_server` (aşağıda) |
+| `std.tcp` | TCP istemcisi: `connect` `connect_timeout` `send` `read` `read_line` `read_line_max` `read_exact` `set_timeout` `ok` `closed` `error` `peer` `close_write` `close`; çok bağlantılı sunucu: `serve(port, f)` `serve_concurrent`; alt seviye `listen` `listen_on` `local_port` `set_raw` `set_max_line` `set_idle_timeout` `next` `next_timeout` `reply` `done` `drop` `remote` `close_server` (aşağıda) |
 | `std.http` | HTTP/1.1 sunucusu: `serve(port, rotalar)`; rotalar `get` `post` `put` `delete` `route(method, path, f)`; yanıtlar `text` `html` `json` `response` `redirect` `add_header`; istekten `header` `query_param` `form_value` `url_decode`; alt seviye `listen` `next` `respond` `handle` `dispatch` `close` (aşağıda) |
 
 Bilinmesi gerekenler:
@@ -965,6 +967,7 @@ Bilinmesi gerekenler:
 
 - **String fonksiyonları yeni string döndürür**; bellekleri diğer stringler gibi kendiliğinden bırakılır. Konumlar bayt sayar; `find` bulamazsa -1 döner. `upper` / `lower` yalnızca İngilizce harfleri çevirir.
 - **Dosyalar metin olarak okunur ve yazılır** (ikili dosya desteği yok). `read_line` satır sonunu atar.
+- **Yazılanlar tamponlanır:** `close` ya da `flush(f)` ile dosyaya geçer; `sync(f)` ayrıca diske inmesini bekler (bilgisayar kapansa da kalır; yavaştır, ör. saniyede bir çağrılır). Bir dosyayı güvenle yenilemek için geçici dosyaya yazılır, `sync` edilir, sonra `rename(gecici, asil)`: okuyan yarım dosya görmez.
 - **`random`**: tohum verilmezse program her çalıştığında aynı sayılar gelir (ölçümler tekrarlanabilsin diye). Farklı sayılar için `random.seed(...)`.
 - **`parallel for` içinde** yalnızca `std.string` fonksiyonlarının çoğu çağrılabilir (`split` ve `join` hariç: liste değiştirirler). Dosya, girdi, zaman ve rastgele sayı fonksiyonları yan etkilidir; derleyici paralel döngüde reddeder.
 - **`@GPU` fonksiyonlarda kullanılamaz** (sabitler dahil): hepsi CPU'da çalışır.
@@ -1108,6 +1111,8 @@ func main() -> void {
       }
   }
   ```
+
+  Beklerken periyodik iş yapan sunucu (süresi dolan kayıtları silmek, diske yazmak) `tcp.next_timeout(s, saniye)` kullanır: o sürede mesaj gelmezse `m.timeout` doğru olan boş bir mesaj döner (bitirilmesi gerekmez).
 
   `next`'in döndürdüğü her mesaj tam bir kez `reply`, `done` ya da `drop` ile bitirilir. `m.conn` bağlantının sunucudaki numarasıdır (ham kipte mesajları bağlantıya göre birleştirmek için), `remote(m)` istemcinin adresi. Her bağlantı kapanınca bir kez `m.closed` mesajı gelir (sebebi önemsiz: istemci kapattı, hata, zaman aşımı, `drop`). `reply` başka bir iş parçacığından, örneğin bir görevden çağrılabilir: `marl isle(m)`. Ama dikkat: `await`'in aksine TCP çağrıları beklerken iş parçacığını tutar. Görev havuzunda çekirdek sayısı kadar iş parçacığı vardır; görevlerde uzun süre bekleyen okumalar (ör. her istemci için bir görev) havuzu doldurabilir. Bağlantıları beklemek için `next` döngüsü, işi dağıtmak için görevler kullanılır.
 - **Sınırlar:** aynı anda en fazla 10000 bağlantı; boştaki bağlantı kapanmaz (`set_idle_timeout(s, saniye)` ile kapanır); yanıtı 30 saniyede alamayan istemcinin bağlantısı kapanır. Sunucu IPv4 adreslerinde dinler, istemci IPv4 ve IPv6'ya bağlanır. TLS yok.

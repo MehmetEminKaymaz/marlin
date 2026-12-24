@@ -71,6 +71,9 @@
 //       }
 //   }
 //
+// Beklerken periyodik iş yapan sunucu next_timeout(s, saniye) kullanır:
+// o sürede mesaj gelmezse m.timeout doğru olan boş bir mesaj döner.
+//
 // next'in döndürdüğü her mesaj tam olarak bir kez reply, done ya da drop ile
 // bitirilmelidir; bitirilmeyen mesajın bağlantısı sunucuya geri dönmez.
 //
@@ -124,6 +127,7 @@ extern func c_set_raw(int64 server, bool raw) -> void;
 extern func c_set_max_line(int64 server, int64 bytes) -> void;
 extern func c_set_idle_timeout(int64 server, float64 seconds) -> void;
 extern func c_next(int64 server) -> int64;
+extern func c_next_timeout(int64 server, float64 seconds) -> int64;
 extern func c_message_conn(int64 message) -> int64;
 extern func c_message_data(int64 message) -> string;
 extern func c_message_closed(int64 message) -> bool;
@@ -152,6 +156,7 @@ public struct Message {
     int64 conn;             // bağlantının numarası
     string data;
     bool closed;            // bağlantı kapandı (veri yok)
+    bool timeout;           // next_timeout: süre doldu, mesaj yok
 }
 
 // ---------------------------------------------------------------------------
@@ -278,27 +283,51 @@ public func set_idle_timeout(Server s, float64 seconds) -> void {
 // Sıradaki mesajı bekler.
 public func next(Server s) -> Message {
     int64 handle = c_next(s.handle);
-    return Message(handle, c_message_conn(handle), c_message_data(handle), c_message_closed(handle));
+    return Message(handle, c_message_conn(handle), c_message_data(handle), c_message_closed(handle), false);
+}
+
+// next gibi, ama en fazla `seconds` saniye bekler. Bu sürede mesaj gelmezse
+// `timeout` alanı doğru olan boş bir mesaj döner (bitirilmesi gerekmez;
+// reply / done / drop ona bir şey yapmaz). Bekleme sırasında periyodik iş
+// yapan sunucular için: süresi dolan kayıtları silmek, diske yazmak.
+public func next_timeout(Server s, float64 seconds) -> Message {
+    int64 handle = c_next_timeout(s.handle, seconds);
+    if handle == 0 {
+        return Message(0, 0, "", false, true);
+    }
+    return Message(handle, c_message_conn(handle), c_message_data(handle), c_message_closed(handle), false);
 }
 
 // Mesajı gönderen istemcinin adresi (kapanma mesajında "").
 public func remote(Message m) -> string {
+    if m.timeout {
+        return "";
+    }
     return c_message_peer(m.handle);
 }
 
 // Yanıtı gönderir ve mesajı bitirir (bağlantı sonraki mesajını bekler).
 // Kapanma mesajına yanıt gönderilmez.
 public func reply(Message m, string data) -> void {
+    if m.timeout {
+        return;
+    }
     c_reply(m.handle, data);
 }
 
 // Yanıt göndermeden mesajı bitirir.
 public func done(Message m) -> void {
+    if m.timeout {
+        return;
+    }
     c_done(m.handle, false);
 }
 
 // Mesajı bitirir ve bağlantıyı kapatır.
 public func drop(Message m) -> void {
+    if m.timeout {
+        return;
+    }
     c_done(m.handle, true);
 }
 

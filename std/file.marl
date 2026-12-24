@@ -29,6 +29,9 @@ extern func c_read_line(int64 handle) -> string;
 extern func c_eof(int64 handle) -> bool;
 extern func c_write(int64 handle, string text) -> void;
 extern func c_close(int64 handle) -> void;
+extern func c_flush(int64 handle) -> void;
+extern func c_sync(int64 handle) -> bool;
+extern func c_rename(string old_path, string new_path) -> bool;
 
 // Açık bir dosya. `ok` yanlışsa dosya açılamamıştır ve kullanılamaz.
 public struct File {
@@ -94,6 +97,27 @@ public func eof(File f) -> bool {
 // Metni olduğu gibi yazar (satır sonu eklemez).
 public func write(File f, string text) -> void {
     c_write(f.handle, text);
+}
+
+// Tamponda bekleyen yazılanları dosyaya geçirir: başka programlar (ve
+// program çökerse dosyanın kendisi) onları görür.
+public func flush(File f) -> void {
+    c_flush(f.handle);
+}
+
+// flush gibi; ayrıca işletim sisteminin veriyi diske indirmesini bekler:
+// bilgisayar kapansa da yazılanlar kalır. Yavaştır (milisaniyeler); her
+// yazmada değil, ör. saniyede bir çağrılır. Başarısızsa yanlış döner.
+public func sync(File f) -> bool {
+    return c_sync(f.handle);
+}
+
+// `old_path` dosyasının adını `new_path` yapar; `new_path` varsa yerini
+// alır. Aynı dizinde okuyan ya eski ya yeni dosyayı görür, yarım dosya görmez: bir dosyayı güvenle
+// yenilemek için önce geçici bir dosyaya yazılır, sonra adı değiştirilir.
+// Başarısızsa yanlış döner.
+public func rename(string old_path, string new_path) -> bool {
+    return c_rename(old_path, new_path);
 }
 
 // İşi biten dosya kapatılmalıdır; yazılanlar ancak o zaman kesin olarak
